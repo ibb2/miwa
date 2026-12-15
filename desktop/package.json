@@ -1,0 +1,14 @@
+{
+  "name": "desktop",
+  "private": true,
+  "scripts": {
+    "typecheck": "bun exact.mjs contract types app.contract -o app.contract.d.ts && ../../exact/node_modules/.bin/tsc -p .",
+    "build": "bun exact.mjs mac",
+    "start": "bun exact.mjs mac --run"
+  },
+  "dependencies": {
+    "@exact/oauth": "file:../../exact/packages/oauth",
+    "@exact/compose": "file:../../exact/packages/compose",
+    "@exact/notifications": "file:../../exact/packages/notifications"
+  }
+}

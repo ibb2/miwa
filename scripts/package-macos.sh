@@ -3,13 +3,19 @@
 set -euo pipefail
 
 VERSION=$(bun -e 'console.log(require("./app.json").expo.version)')
-APP="macos/build/Build/Products/Release/Miwa.app"
 DMG="macos/build/Miwa-$VERSION.dmg"
 STAGING="macos/build/dmg-staging"
 MOUNT="miwa-dmg-verify"
 
 echo "Building Miwa Release..."
-xcodebuild -workspace macos/Miwa.xcworkspace -scheme Miwa-macOS -configuration Release -derivedDataPath macos/build -allowProvisioningUpdates
+if [[ "${1:-}" == "--rn" ]]; then
+  APP="macos/build/Build/Products/Release/Miwa.app"
+  xcodebuild -workspace macos/Miwa.xcworkspace -scheme Miwa-macOS -configuration Release -derivedDataPath macos/build -allowProvisioningUpdates
+else
+  BUILD=$(cd desktop && bun exact.mjs mac --release --json)
+  APP=$(bun -e 'console.log(JSON.parse(process.argv[1]).path)' "$BUILD")
+fi
+codesign --verify --deep --strict "$APP"
 
 rm -f "$DMG"
 rm -rf "$STAGING"

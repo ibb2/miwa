@@ -1,0 +1,512 @@
+use composeEmail, ComposeResult from "@exact/compose"
+use showNotification, requestNotificationPermission, NotificationStatus, setAppBadge, clearAppBadge from "@exact/notifications"
+
+shape Account
+  email: string
+shape Thread
+  id: string
+  count: number
+  sender: string
+  subject: string
+  snippet: string
+  date: string
+  unread: bool
+  pinned: bool
+  done: bool
+  attachment: bool
+shape Sender
+  email: string
+  name: string
+  initials: string
+  reviews: Review[]
+  blocked: bool
+  count: number
+shape Mailbox
+  accounts: Account[]
+  threads: Thread[]
+  senders: Sender[]
+  total: number
+  inbox: number
+  pins: number
+  pendingCount: number
+  blockedCount: number
+shape Review
+  thread: string
+  id: string
+  subject: string
+  snippet: string
+  account: string
+  date: string
+shape FileItem
+  id: string
+  name: string
+shape Letter
+  id: string
+  sender: string
+  name: string
+  initials: string
+  contacts: string
+  account: string
+  details: string
+  recipients: string
+  date: string
+  body: string
+  html: string
+  reply: string[]
+  all: string[]
+  quote: string
+  files: FileItem[]
+shape Detail
+  unread: bool
+  pinned: bool
+  done: bool
+  subject: string
+  messages: Letter[]
+shape ResultInfo
+  error: string
+  status: string
+  more: bool
+  unread: number
+  notice: string
+  path: string
+
+shape Clock
+  epochAtZero: number
+  utcOffset: number
+  formatLocale: string
+  timeZone: string
+
+component Miwa
+  resource clock = exactTime() as shape Clock
+  state page = "Inbox"
+  state account = ""
+  state query = ""
+  state selected = ""
+  state sender = ""
+  state messageId = ""
+  state folded: string [] = []
+  state addresses = ""
+  state closing = false
+  state mailQuery = ""
+  state mailPage = "Inbox"
+  state limit = 60
+  state showDone = false
+  state remote = ""
+  state previews = true persist
+  state notify = false persist
+  state badge = true persist
+  state quiet = false persist
+  state startHour = "22" persist
+  state endHour = "7" persist
+  state muted: string [] = [] persist
+  state sound = true persist
+  state privateAlerts = false persist
+  state confirm = ""
+  state target = ""
+  state trashThread = ""
+  state syncing = false
+  resource boxData = mailbox(account, page, query, sender, limit, showDone, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
+  resource detail = conversation(selected, messageId, clock.formatLocale, clock.timeZone) as shape Detail else empty()
+  mutation changed as shape ResultInfo refreshes boxData, detail then finish
+  mutation permission as shape NotificationStatus
+  mutation composed as shape ComposeResult
+  derive busy = pending(changed)
+  derive problem = match changed { case some(r) => r.error, case none => "" }
+  derive status = match changed { case some(r) => r.status, case none => "" }
+  derive reviewing = page == "Gatekeeper" or page == "Blocked"
+  task first mount
+    after(800, sync)
+  task periodic mount
+    every(60000, sync)
+  task download when syncing and not busy
+    after(250, sync)
+  action sync
+    if not busy and (syncing or boxData.accounts.length > 0)
+      send changed = update("sync", "", "", clock.epochAtZero + performanceNow(), muted)
+  action finish
+    if closing and problem == ""
+      selected = ""
+      messageId = ""
+    closing = false
+    if match changed { case some(r) => r.more, case none => false }
+      syncing = true
+    else
+      syncing = false
+    let path = match changed { case some(r) => r.path, case none => "" }
+    if path != ""
+      saveFile("attachment", path, path.slice(14))
+    let notice = match changed { case some(r) => r.notice, case none => "" }
+    let hour = floor((clock.epochAtZero + performanceNow() + clock.utcOffset * 60000) / 3600000) % 24
+    let start = match parseNumber(startHour) { case some(n) => n, case none => 22 }
+    let end = match parseNumber(endHour) { case some(n) => n, case none => 7 }
+    let silent = quiet and (start < end ? hour >= start and hour < end : hour >= start or hour < end)
+    if notify and badge
+      setAppBadge(contents=(match changed { case some(r) => r.unread, case none => 0 }))
+    if notify and not silent and notice != ""
+      showNotification(title="Miwa", body=(privateAlerts ? "New mail" : notice), silent=(not sound))
+  action navigateTo(p: string)
+    page = p
+    selected = ""
+    sender = ""
+    query = ""
+    messageId = ""
+    confirm = ""
+    limit = 60
+  action choose(a: string)
+    account = a
+    navigateTo("Inbox")
+  action searchFor(q: string)
+    query = q
+    limit = 60
+  action more
+    limit = limit + 60
+  action changeItem(op: string, id: string, value: string)
+    if not busy
+      send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted)
+  action toggleDone
+    showDone = not showDone
+  action images(id: string)
+    remote = id
+  action openThread(id: string, unread: bool, mid: string)
+    messageId = mid
+    selected = id
+    remote = ""
+    folded = []
+    addresses = ""
+    confirm = ""
+    if unread
+      changeItem("read", id, "")
+  action review(email: string)
+    sender = email
+    selected = ""
+    limit = 60
+  action decide(email: string, decision: string)
+    changeItem("decide", email, decision)
+    review("")
+  action ask(op: string, id: string)
+    confirm = op
+    target = id
+  action askTrash(thread: string, id: string)
+    trashThread = thread
+    ask("Trash", id)
+  action accept
+    changeItem(confirm, target, (selected == "" ? trashThread : selected))
+    closing = selected != ""
+    confirm = ""
+  action set_notify(on: bool)
+    notify = on
+    if on
+      send permission = requestNotificationPermission()
+    else
+      clearAppBadge()
+  action mute(email: string)
+    muted = muted.includes(email) ? muted.filter(a => a != email) : muted.concat([email])
+  action set_badge(on: bool)
+    badge = on
+    if not on
+      clearAppBadge()
+  action set_quiet(on: bool)
+    quiet = on
+  action draft(kind: string, m: Letter)
+    if kind == "Forward"
+      send composed = composeEmail(subject=`Fwd: ${detail.subject}`, body=m.quote)
+    else
+      send composed = composeEmail(to=(kind == "Reply" ? m.reply : m.all), subject=`Re: ${detail.subject}`, body=m.quote)
+  action selectTab(tab: string)
+    page = tab
+    limit = 60
+  action rowEvent(t: Thread, op: string)
+    if op == "open"
+      openThread(t.id, t.unread, "")
+    else
+      changeItem((op == "read" and not t.unread ? "unread" : op), t.id, "")
+  action collapse(id: string)
+    folded = folded.includes(id) ? folded.filter(x => x != id) : folded.concat([id])
+  action showAddresses(id: string)
+    addresses = addresses == id ? "" : id
+  action contactAction(id: string, op: string)
+    if op == "details"
+      showAddresses(id)
+    else if op.startsWith("composeTo:")
+      send composed = composeEmail(to=[op.slice(10)], subject="", body="")
+    else if op.startsWith("block:") and not busy
+      decide(op.slice(6), "blocked")
+  action back
+    if selected != ""
+      selected = ""
+      messageId = ""
+      confirm = ""
+    else
+      page = mailPage
+      query = mailQuery
+      sender = ""
+  action toolbar(op: string)
+    if op == "back"
+      back()
+    else if op == "gate"
+      mailPage = page
+      mailQuery = query
+      navigateTo("Gatekeeper")
+    else if op == "blocked" or op == "new"
+      page = op == "new" ? "Gatekeeper" : "Blocked"
+      sender = ""
+    else if op.startsWith("account:")
+      choose(op.slice(8))
+    else if op == "toggle"
+      toggleDone()
+    else if op == "compose"
+      send composed = composeEmail(subject="", body="")
+    else if op == "reply" or op == "replyAll" or op == "forward"
+      match detail.messages.at(-1)
+        case some(m)
+          draft((op == "reply" ? "Reply" : op == "replyAll" ? "Reply all" : "Forward"), m)
+        case none
+          refresh detail
+    else if op == "trash"
+      ask((reviewing ? "Trash" : "Trash thread"), (reviewing ? messageId : selected))
+    else if op == "done" or op == "read" or op == "archive" or op == "pin"
+      changeItem((op == "read" and not detail.unread ? "unread" : op), selected, "")
+      closing = op == "archive" or op == "done"
+    else if op == "connect"
+      changeItem("connect", "", "")
+    else if op.startsWith("download:")
+      changeItem("download", op.slice(9), "")
+    else if op.startsWith("disconnect:")
+      changeItem("Disconnect", op.slice(11), "")
+      choose("")
+    else if op == "clear"
+      changeItem("Clear cache", "", "")
+      choose("")
+      previews = true
+      notify = false
+      badge = true
+      sound = true
+      privateAlerts = false
+      muted = []
+      quiet = false
+      startHour = "22"
+      endHour = "7"
+      clearAppBadge()
+    else if op == "previews"
+      previews = not previews
+    else if op == "notify"
+      set_notify(not notify)
+    else if op == "sound"
+      sound = not sound
+    else if op == "badge"
+      set_badge(not badge)
+    else if op == "previewAlerts"
+      privateAlerts = not privateAlerts
+    else if op == "quiet"
+      quiet = not quiet
+    else if op.startsWith("startHour:")
+      startHour = op.slice(10)
+    else if op.startsWith("endHour:")
+      endHour = op.slice(8)
+    else if op.startsWith("mute:")
+      mute(op.slice(5))
+  view
+    column width="100%" height="100%" background-color="light-dark(#f6f6f6, #252525)"
+      miwa-toolbar width=1
+        height=1
+        gate=reviewing
+        detail=(selected != "")
+        accounts=boxData.accounts.map(a => a.email).join("\n")
+        account=account
+        blocked=(page == "Blocked")
+        query=query
+        pending=boxData.pendingCount
+        deniedCount=boxData.blockedCount
+        showDone=showDone
+        read=(not detail.unread)
+        pinned=detail.pinned
+        done=detail.done
+        busy=busy
+        previews=previews
+        notify=notify
+        badge=badge
+        sound=sound
+        previewAlerts=(not privateAlerts)
+        quiet=quiet
+        startHour=startHour
+        endHour=endHour
+        silenced=muted.join("\n")
+        syncStatus=status
+        problem=problem
+        denied=(match permission { case some(p) => p.state == "denied", case none => false })
+        message=toolbar
+        change=searchFor
+      if confirm != ""
+        row gap=10 align-items="center" padding=10
+          text (confirm == "Trash" ? "Move this message to Gmail Trash?" : "Move this conversation to Gmail Trash?") flex=1
+          button press=ask("", "")
+            text "Cancel"
+          button press=accept disabled=busy
+            text "Move to Trash" color="-exact-system-red"
+      if problem != ""
+        text problem color="-exact-system-red" padding=8
+      if failed(boxData) or failed(detail) or failed(changed)
+        column flex=1 align-items="center" justify-content="center"
+          miwa-empty width=460
+            height=220
+            symbol="exclamationmark.triangle"
+            heading="The mail drawer is stuck."
+            caption="Miwa couldn’t load your mail."
+            button="Try Again"
+            press=sync
+      else if selected != ""
+        scroll flex=1 min-height=0
+          column width="100%" align-items="center"
+            column max-width=1080
+              width="100%"
+              align-self="center"
+              box-sizing="border-box"
+              padding="20px 24px 32px"
+              gap=16
+              if pending(detail)
+                text "Opening conversation…"
+              else
+                text detail.subject font-size=17 font-weight=600
+                for m in detail.messages key=m.id
+                  for f in m.files key=f.id
+                    button press=changeItem("file", selected, f.id) disabled=busy
+                      image "symbol:download"
+                      text f.name
+                for m in detail.messages key=m.id
+                  column border-radius=14
+                    overflow="hidden"
+                    border-width=0.5
+                    border-style="solid"
+                    border-color="-exact-separator"
+                    background-color="Canvas"
+                    row padding=18 gap=12 align-items="flex-start"
+                      column width=38
+                        height=38
+                        border-radius=19
+                        background-color="#F5E4DE"
+                        align-items="center"
+                        justify-content="center"
+                        text m.initials color="#8C5147" font-weight=600 font-size=13
+                      column flex=1 gap=10 min-width=0
+                        miwa-address height=22
+                          width="100%"
+                          contacts=m.contacts
+                          account=m.account
+                          expanded=(addresses == m.id)
+                          busy=busy
+                          message=contactAction(m.id)
+                        if addresses == m.id
+                          text `from    ${m.sender}\nto        ${m.recipients}\n${m.details}` font-size=11
+                      text m.date font-size=11 opacity=0.65
+                      if detail.messages.length > 1
+                        button press=collapse(m.id) buttonStyle="plain" aria-label="Toggle message"
+                          text (folded.includes(m.id) ? "⌄" : "⌃")
+                    if not folded.includes(m.id)
+                      column padding=14 background-color="#ffffff"
+                        if m.html != ""
+                          if remote != m.id and m.html.includes("<img")
+                            button press=images(m.id) buttonStyle="plain"
+                              text "Load remote images"
+                          miwa-message content=m.html
+                            remote=(remote == m.id)
+                            width="100%"
+                            min-height=30
+                        else
+                          text (m.body == "" ? "This message has no readable body." : m.body) color="#202124"
+                            font-size=14
+                            line-height=1.5
+      else if reviewing
+        scroll flex=1 min-height=0
+          column width="100%" align-items="center"
+            column width="100%"
+              max-width=1040
+              align-self="center"
+              padding="12px 24px 16px"
+              box-sizing="border-box"
+              gap=16
+              if boxData.senders.length == 0
+                text (query != "" ? "No matching senders or emails." : page == "Blocked" ? "No blocked senders." : "No new senders to review.") font-size=13
+                  opacity=0.6
+                  padding="24px 0"
+              for s in boxData.senders key=s.email
+                column
+                  row align-items="center" gap=12 padding="14px 0"
+                    column width=32
+                      height=32
+                      border-radius=16
+                      background-color="light-dark(#5AA3CC33, #73B9DF33)"
+                      align-items="center"
+                      justify-content="center"
+                      text s.initials color="light-dark(#5AA3CC, #73B9DF)" font-weight=600
+                    row press=review((sender == s.email ? "" : s.email))
+                      flex=1
+                      gap=10
+                      align-items="center"
+                      column gap=3 flex=1
+                        text s.name font-size=13 font-weight=600
+                        if s.email != s.name
+                          text s.email font-size=11 opacity=0.6
+                      text (s.count == 1 ? "1 email" : `${s.count} emails`) font-size=11 opacity=0.6
+                      text (sender == s.email ? "⌄" : "›") opacity=0.6
+                    if s.blocked
+                      button press=decide(s.email, "approved") disabled=busy
+                        text "Unblock"
+                    else
+                      button press=decide(s.email, "blocked") disabled=busy
+                        text "Block"
+                      button press=decide(s.email, "approved") disabled=busy buttonStyle="filled"
+                        text "Allow"
+                  if sender == s.email
+                    column padding-left=44 padding-bottom=12
+                      for r in s.reviews key=r.id
+                        row gap=12 padding=10 align-items="center"
+                          column flex=1 press=openThread(r.thread, false, r.id) gap=3
+                            text r.subject font-weight=600 line-clamp=1
+                            text r.snippet font-size=12 opacity=0.65 line-clamp=1
+                          text r.account font-size=11 opacity=0.65
+                          text r.date font-size=11 opacity=0.65
+                          button press=askTrash(r.thread, r.id)
+                            buttonStyle="plain"
+                            aria-label="Move to Trash"
+                            image "symbol:delete"
+      else if boxData.accounts.length == 0
+        column flex=1 align-items="center" justify-content="center"
+          miwa-empty width=460
+            height=220
+            symbol="envelope"
+            heading="We couldn't find any inboxes."
+            caption="Connect a Gmail account and download the inbox to get started."
+            button="Connect Gmail"
+            press=changeItem("connect", "", "")
+            busy=busy
+            testId="connect"
+      else
+        scroll flex=1 min-height=0
+          column padding="8px 18px 20px"
+            miwa-tabs height=58 page=page inbox=boxData.inbox pinned=boxData.pins message=selectTab
+            if boxData.total == 0
+              miwa-empty width=460
+                height=220
+                align-self="center"
+                symbol=(query == "" ? "tray" : "magnifyingglass")
+                heading=(query == "" ? "Nothing here yet." : "No matching messages.")
+                caption=(query != "" ? "Try another term, or use subject:, sender:, attachment: or body: to narrow your search." : page == "Pinned" ? "No messages have been Pinned." : account == "" ? "Open Settings to download your connected inboxes and get started." : `Open Settings to download ${account} and get started.`)
+            for t in boxData.threads key=t.id
+              miwa-row height=58
+                thread=t.id
+                sender=t.sender
+                subject=t.subject
+                snippet=t.snippet
+                stamp=t.date
+                count=t.count
+                unread=t.unread
+                done=t.done
+                pinned=t.pinned
+                attachment=t.attachment
+                previews=previews
+                opacity=(t.done ? 0.45 : 1)
+                message=rowEvent(t)
+                testId=t.id
+            if boxData.total > limit
+              button press=more
+                text "Show more"

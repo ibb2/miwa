@@ -1,0 +1,32 @@
+{
+  "$schema": "../../exact/scripts/app.schema.json",
+  "name": "Miwa",
+  "short_name": "Miwa",
+  "id": "com.ib.miwa",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "com.ib.miwa",
+    "name": "Miwa"
+  },
+  "modules": ["miwa-message", "miwa-toolbar", "miwa-row", "miwa-empty", "miwa-tabs", "miwa-address"],
+  "host": {
+    "web": {},
+    "macos": {
+      "minimumOS": "14.0",
+      "icon": "Miwa.icon",
+      "window": {
+        "width": 1280,
+        "height": 668,
+        "minWidth": 820,
+        "minHeight": 500
+      }
+    }
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "macos": "0"
+    }
+  }
+}
