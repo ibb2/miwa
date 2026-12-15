@@ -30,7 +30,6 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
     private var settings: NSWindow?
     private var menuItem: NSMenuItem?
     private var props = [String:String]()
-    private var items = [NSToolbarItem.Identifier]()
     private var search: NSSearchField?
     private var accounts: [String] { (props["accounts"] ?? "").split(separator: "\n").map(String.init) }
     private var detail: Bool { props["detail"] == "true" }
@@ -66,9 +65,61 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         if let host = settings?.contentView as? NSHostingView<MailSettings> {
             host.rootView = MailSettings(props: props, events: events)
         }
-        let layout = ["gate","detail","accounts","account","blocked","pending","deniedCount","showDone","read","pinned","done","busy"]
-        if layout.contains(where: { old[$0] != props[$0] }) { rebuild() }
-        else if let search, search.currentEditor() == nil { search.stringValue = next["query"] ?? "" }
+        var layout = ["gate", "detail"]
+        if detail { layout += ["read", "pinned", "done", "busy"] }
+        else if gate { layout += ["blocked", "pending", "deniedCount", "busy"] }
+        if layout.contains(where: { old[$0] != next[$0] }) {
+            rebuild()
+            return
+        }
+        if !detail && !gate, let bar = window?.toolbar {
+            updateInbox(bar, previous: old)
+        }
+        if let search, old["account"] != next["account"] || search.currentEditor() == nil {
+            let query = next["query"] ?? ""
+            if search.stringValue != query { search.stringValue = query }
+        }
+    }
+
+    private var accountIndex: Int {
+        (accounts.firstIndex(of: props["account"] ?? "") ?? -1) + 1
+    }
+
+    // Keep the search field mounted when the mailbox or its sync state changes.
+    private func updateInbox(_ bar: NSToolbar, previous: [String:String]) {
+        if previous["accounts"] != props["accounts"],
+           let index = bar.items.firstIndex(where: { $0.itemIdentifier.rawValue == "accounts" }) {
+            bar.removeItem(at: index)
+            bar.insertItem(withItemIdentifier: .init("accounts"), at: index)
+        }
+        for item in bar.items {
+            switch item.itemIdentifier.rawValue {
+            case "accounts" where previous["account"] != props["account"]:
+                (item as? NSToolbarItemGroup)?.selectedIndex = accountIndex
+            case "showDone" where previous["showDone"] != props["showDone"]:
+                (item.view as? NSSwitch)?.state = props["showDone"] == "true" ? .on : .off
+            case "gate" where previous["pending"] != props["pending"]:
+                if let button = item.view as? NSButton { updateGateButton(button) }
+            default: break
+            }
+        }
+        if previous["busy"] != props["busy"] { updateProgress(bar) }
+    }
+
+    private func updateProgress(_ bar: NSToolbar) {
+        let progress = NSToolbarItem.Identifier("progress")
+        if let index = bar.items.firstIndex(where: { $0.itemIdentifier == progress }) {
+            if !busy { bar.removeItem(at: index) }
+        } else if busy, let index = bar.items.firstIndex(where: { $0.itemIdentifier.rawValue == "compose" }) {
+            bar.insertItem(withItemIdentifier: progress, at: index)
+        }
+    }
+
+    private func updateGateButton(_ button: NSButton) {
+        let count = props["pending"] ?? "0"
+        button.title = count == "0" ? "" : count
+        button.imagePosition = count == "0" ? .imageOnly : .imageLeading
+        button.contentTintColor = count == "0" ? .controlTextColor : .controlAccentColor
     }
 
     @objc private func openSettings() {
@@ -87,13 +138,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         settings?.makeKeyAndOrderFront(nil)
     }
 
-    private func rebuild() {
-        guard let window else { return }
-        let focused = search?.currentEditor()
-        let selection = focused?.selectedRange
-        search = nil
-        let name = gate ? (detail ? "MiwaGatekeeperMessageToolbar" : "MiwaGatekeeperToolbar")
-                        : (detail ? "MiwaMessageToolbarV3" : "MiwaSearchInboxToolbarV2")
+    private var items: [NSToolbarItem.Identifier] {
         var keys = detail || gate ? ["back"] : ["accounts"]
         if gate && !detail { keys.append("senders") }
         keys.append("flex")
@@ -101,16 +146,23 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
             keys += ["reply","replyAll","forward","space"]
             if !gate { keys += ["done","read","archive","pin","space"] }
             keys.append("trash")
-        } else {
-            keys.append("search")
-            if !gate { keys.append("showDone") }
         }
         if busy { keys.append("progress") }
         if !detail {
-            if !gate { keys.append("gate") }
-            keys.append("compose")
+            keys += ["compose", "space"]
+            if !gate { keys += ["gate", "space", "showDone", "space"] }
+            keys.append("search")
         }
-        items = keys.map { $0 == "flex" ? .flexibleSpace : $0 == "space" ? .space : .init($0) }
+        return keys.map { $0 == "flex" ? .flexibleSpace : $0 == "space" ? .space : .init($0) }
+    }
+
+    private func rebuild() {
+        guard let window else { return }
+        let focused = search?.currentEditor()
+        let selection = focused?.selectedRange
+        search = nil
+        let name = gate ? (detail ? "MiwaGatekeeperMessageToolbar" : "MiwaGatekeeperToolbarV2")
+                        : (detail ? "MiwaMessageToolbarV3" : "MiwaSearchInboxToolbarV3")
         let bar = NSToolbar(identifier: name)
         bar.delegate = self
         bar.displayMode = .iconOnly
@@ -119,6 +171,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         bar.showsBaselineSeparator = false
         window.toolbar = bar
         bar.isVisible = true
+        if !detail && !gate { updateProgress(bar) }
         if let selection, let search {
             window.makeFirstResponder(search)
             search.currentEditor()?.selectedRange = selection
@@ -150,7 +203,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
                 }
                 group = NSToolbarItemGroup(itemIdentifier: id, images: [tray]+icons, selectionMode: .selectOne,
                     labels: ["All inboxes"]+accounts, target: self, action: #selector(segment))
-                group.selectedIndex = (accounts.firstIndex(of: props["account"] ?? "") ?? -1)+1
+                group.selectedIndex = accountIndex
                 group.label = "Inbox account"
             } else {
                 let titles = ["New (\(props["pending"] ?? "0"))", "Blocked (\(props["deniedCount"] ?? "0"))"]
@@ -178,20 +231,16 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         let item = NSToolbarItem(itemIdentifier: id)
         if key == "showDone" {
             item.label = "Show Done"
+            item.toolTip = item.label
             let toggle = NSSwitch()
             toggle.state = props["showDone"] == "true" ? .on : .off
             toggle.controlSize = .small
             toggle.target = self
             toggle.action = #selector(toggleDone)
             toggle.setAccessibilityLabel(item.label)
-            let label = NSTextField(labelWithString: item.label)
-            label.font = .systemFont(ofSize: 11)
-            label.textColor = .secondaryLabelColor
-            let stack = NSStackView(views: [label,toggle])
-            stack.alignment = .centerY
-            stack.spacing = 6
-            stack.edgeInsets = .init(top: 0,left: 10,bottom: 0,right: 6)
-            item.view = stack
+            toggle.toolTip = item.label
+            item.view = toggle
+            item.isBordered = false
             return item
         }
         if key == "progress" {
@@ -222,11 +271,10 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         item.action = #selector(press)
         item.autovalidates = false
         item.isEnabled = !detail || key == "back" || !busy
-        if key == "gate", let n = props["pending"] {
-            let button = NSButton(title: n == "0" ? "" : n, image: item.image!, target: self, action: #selector(showGate))
+        if key == "gate" {
+            let button = NSButton(title: "", image: item.image!, target: self, action: #selector(showGate))
             button.bezelStyle = .texturedRounded
-            button.imagePosition = n == "0" ? .imageOnly : .imageLeading
-            button.contentTintColor = n == "0" ? .controlTextColor : .controlAccentColor
+            updateGateButton(button)
             button.setAccessibilityLabel(label)
             item.view = button
         }
