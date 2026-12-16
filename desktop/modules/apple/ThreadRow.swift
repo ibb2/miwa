@@ -18,10 +18,11 @@ public final class NativeThreadRowView: NSView {
   var action: ((String) -> Void)?
 
   private var appliedRowKey: String?
+  private var subjectWidth: CGFloat = 0
   private var hovered = false
   private var pressed = false
-  private var trackingArea: NSTrackingArea?
-  // The pointer has one hover owner, even while LegendList moves and recycles rows.
+  private var trackingInstalled = false
+  // The pointer has one hover owner, even while the table moves and recycles rows.
   private static weak var hoveredRow: NativeThreadRowView?
   private static var scrollSuppressUntil: TimeInterval = 0
   private static var unsuppressWork: DispatchWorkItem?
@@ -71,18 +72,22 @@ public final class NativeThreadRowView: NSView {
 
     doneButton.target = self
     doneButton.action = #selector(handleDone(_:))
+    doneButton.isHidden = true
     addSubview(doneButton)
 
     readButton.target = self
     readButton.action = #selector(handleRead(_:))
+    readButton.isHidden = true
     addSubview(readButton)
 
     archiveButton.target = self
     archiveButton.action = #selector(handleArchive(_:))
+    archiveButton.isHidden = true
     addSubview(archiveButton)
 
     pinButton.target = self
     pinButton.action = #selector(handlePin(_:))
+    pinButton.isHidden = true
     addSubview(pinButton)
 
     setAccessibilityElement(true)
@@ -93,9 +98,7 @@ public final class NativeThreadRowView: NSView {
 
   public override func updateTrackingAreas() {
     super.updateTrackingAreas()
-    if let trackingArea {
-      removeTrackingArea(trackingArea)
-    }
+    guard !trackingInstalled else { return }
     let area = NSTrackingArea(
       rect: bounds,
       options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
@@ -103,8 +106,7 @@ public final class NativeThreadRowView: NSView {
       userInfo: nil
     )
     addTrackingArea(area)
-    trackingArea = area
-    updateHoverFromMouseLocation()
+    trackingInstalled = true
   }
 
   public override func viewDidMoveToWindow() {
@@ -127,7 +129,7 @@ public final class NativeThreadRowView: NSView {
       setHovered(false)
     }
 
-    let accent = resolvedAccent()
+    alphaValue = done ? 0.45 : 1
 
     senderField.stringValue = sender
     senderField.font = .systemFont(ofSize: 13, weight: unread ? .bold : .regular)
@@ -150,6 +152,9 @@ public final class NativeThreadRowView: NSView {
     subjectField.stringValue = subject
     subjectField.font = .systemFont(ofSize: 13, weight: unread ? .bold : .regular)
     subjectField.textColor = .labelColor
+    subjectWidth = ceil((subject as NSString).size(withAttributes: [
+      .font: subjectField.font ?? NSFont.systemFont(ofSize: 13)
+    ]).width) + 4
 
     previewField.stringValue = preview
     previewField.font = .systemFont(ofSize: 12, weight: .regular)
@@ -161,36 +166,7 @@ public final class NativeThreadRowView: NSView {
     dateField.textColor = .secondaryLabelColor
     dateField.isHidden = hovered
 
-    doneButton.image = NSImage(
-      systemSymbolName: done ? "checkmark.circle.fill" : "checkmark",
-      accessibilityDescription: done ? "Mark as not done" : "Mark as done")
-    doneButton.contentTintColor = done ? accent : .secondaryLabelColor
-    doneButton.toolTip = done ? "Mark as not done" : "Mark as done"
-    doneButton.setAccessibilityLabel(done ? "Mark as not done" : "Mark as done")
-    doneButton.isHidden = !hovered
-
-    readButton.image = NSImage(
-      systemSymbolName: unread ? "envelope.badge" : "envelope.open",
-      accessibilityDescription: unread ? "Mark as read" : "Mark as unread")
-    readButton.contentTintColor = .secondaryLabelColor
-    readButton.toolTip = unread ? "Mark as read" : "Mark as unread"
-    readButton.setAccessibilityLabel(unread ? "Mark as read" : "Mark as unread")
-    readButton.isHidden = !hovered
-
-    archiveButton.image = NSImage(
-      systemSymbolName: "archivebox", accessibilityDescription: "Archive")
-    archiveButton.contentTintColor = .secondaryLabelColor
-    archiveButton.toolTip = "Archive"
-    archiveButton.setAccessibilityLabel("Archive")
-    archiveButton.isHidden = !hovered
-
-    pinButton.image = NSImage(
-      systemSymbolName: pinned ? "pin.fill" : "pin",
-      accessibilityDescription: pinned ? "Unpin" : "Pin")
-    pinButton.contentTintColor = pinned ? accent : .secondaryLabelColor
-    pinButton.toolTip = pinned ? "Unpin" : "Pin"
-    pinButton.setAccessibilityLabel(pinned ? "Unpin" : "Pin")
-    pinButton.isHidden = !hovered
+    if hovered { configureActions() }
 
     let subjectLabel: String
     if subject.isEmpty || subject == "(No subject)" {
@@ -268,11 +244,17 @@ public final class NativeThreadRowView: NSView {
     Self.hoveredRow?.setHovered(false)
     setHovered(false)
     Self.scrollSuppressUntil = ProcessInfo.processInfo.systemUptime + 0.25
-    Self.unsuppressWork?.cancel()
+    guard Self.unsuppressWork == nil else { return }
     let work = DispatchWorkItem { [weak window] in
       Self.unsuppressWork = nil
       guard let window else { return }
-      Self.rowUnderMouse(in: window)?.updateHoverFromMouseLocation()
+      if let row = Self.rowUnderMouse(in: window), NSApp.isActive {
+        if ProcessInfo.processInfo.systemUptime < Self.scrollSuppressUntil {
+          row.suppressHoverForScroll()
+        } else {
+          row.setHovered(true)
+        }
+      }
     }
     Self.unsuppressWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: work)
@@ -280,7 +262,7 @@ public final class NativeThreadRowView: NSView {
 
   private func updateHoverFromMouseLocation() {
     guard ProcessInfo.processInfo.systemUptime >= Self.scrollSuppressUntil,
-      let window, NSApp.isActive,
+      let window, NSApp.isActive, visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)),
       Self.rowUnderMouse(in: window) === self
     else {
       setHovered(false)
@@ -290,15 +272,18 @@ public final class NativeThreadRowView: NSView {
   }
 
   private static func rowUnderMouse(in window: NSWindow) -> NativeThreadRowView? {
-    guard let contentView = window.contentView,
-      NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
-        == window.windowNumber
+    guard let contentView = window.contentView, window.isKeyWindow
     else { return nil }
     let point =
       contentView.superview?.convert(window.mouseLocationOutsideOfEventStream, from: nil)
       ?? window.mouseLocationOutsideOfEventStream
     var view = contentView.hitTest(point)
     while let current = view {
+      if let table = current as? InboxTableView {
+        let index = table.row(at: table.convert(window.mouseLocationOutsideOfEventStream, from: nil))
+        guard index >= 0 else { return nil }
+        return table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeThreadRowView
+      }
       if let row = current as? NativeThreadRowView {
         let location = row.convert(window.mouseLocationOutsideOfEventStream, from: nil)
         return row.visibleRect.contains(location) ? row : nil
@@ -325,19 +310,46 @@ public final class NativeThreadRowView: NSView {
     window?.invalidateCursorRects(for: self)
   }
 
+  private func configureActions() {
+    let accent = resolvedAccent()
+    doneButton.image = NSImage(
+      systemSymbolName: done ? "checkmark.circle.fill" : "checkmark",
+      accessibilityDescription: done ? "Mark as not done" : "Mark as done")
+    doneButton.contentTintColor = done ? accent : .secondaryLabelColor
+    doneButton.toolTip = done ? "Mark as not done" : "Mark as done"
+    doneButton.setAccessibilityLabel(done ? "Mark as not done" : "Mark as done")
+
+    readButton.image = NSImage(
+      systemSymbolName: unread ? "envelope.badge" : "envelope.open",
+      accessibilityDescription: unread ? "Mark as read" : "Mark as unread")
+    readButton.contentTintColor = .secondaryLabelColor
+    readButton.toolTip = unread ? "Mark as read" : "Mark as unread"
+    readButton.setAccessibilityLabel(unread ? "Mark as read" : "Mark as unread")
+
+    archiveButton.image = NSImage(
+      systemSymbolName: "archivebox", accessibilityDescription: "Archive")
+    archiveButton.contentTintColor = .secondaryLabelColor
+    archiveButton.toolTip = "Archive"
+    archiveButton.setAccessibilityLabel("Archive")
+
+    pinButton.image = NSImage(
+      systemSymbolName: pinned ? "pin.fill" : "pin",
+      accessibilityDescription: pinned ? "Unpin" : "Pin")
+    pinButton.contentTintColor = pinned ? accent : .secondaryLabelColor
+    pinButton.toolTip = pinned ? "Unpin" : "Pin"
+    pinButton.setAccessibilityLabel(pinned ? "Unpin" : "Pin")
+  }
+
   private func refreshVisibilityForHover() {
+    if hovered { configureActions() }
     dateField.isHidden = hovered
     doneButton.isHidden = !hovered
     readButton.isHidden = !hovered
     archiveButton.isHidden = !hovered
     pinButton.isHidden = !hovered
-    needsLayout = true
   }
 
   private func updateBackground() {
-    layer?.cornerRadius = 12
-    layer?.masksToBounds = true
-    layer?.cornerCurve = .continuous
     let color: NSColor
     if pressed {
       color = NSColor(white: 0.5, alpha: 0.18)
@@ -347,6 +359,11 @@ public final class NativeThreadRowView: NSView {
       color = .clear
     }
     layer?.backgroundColor = color.cgColor
+  }
+
+  public override func accessibilityPerformPress() -> Bool {
+    action?("open")
+    return true
   }
 
   private func isInVisibleButton(_ point: NSPoint) -> Bool {
@@ -417,10 +434,7 @@ public final class NativeThreadRowView: NSView {
     if showsPreviewText() {
       let innerGap: CGFloat = 8
       let subjectLimit = max(0, floor((subjectWidth - innerGap) * 0.7))
-      let naturalSubjectWidth = (subjectField.stringValue as NSString).size(withAttributes: [
-        .font: subjectField.font ?? NSFont.systemFont(ofSize: 13)
-      ]).width
-      let subjectAlloc = min(subjectLimit, ceil(naturalSubjectWidth) + 4)
+      let subjectAlloc = min(subjectLimit, self.subjectWidth)
       let previewAlloc = max(0, subjectWidth - subjectAlloc - innerGap)
       subjectField.frame = NSRect(x: subjectX, y: senderY, width: subjectAlloc, height: textHeight)
       previewField.frame = NSRect(
@@ -505,28 +519,135 @@ public final class NativeThreadRowView: NSView {
   }
 }
 
-final class ThreadRow: ExactNativeInstance {
-  private let row = NativeThreadRowView(frame: .zero)
-  override var view: NSView { row }
+private struct MailRow: Decodable {
+  let id, sender, subject, snippet, date: String
+  let count: Int
+  let unread, done, pinned, attachment: Bool
+}
 
-  init(_ props: [String:String], _ events: ExactNativeEvents) {
-    super.init(events: events)
-    row.action = { events.message($0) }
-    setProps(props)
+// Send clicks directly to the recycled row or its hover controls. The table
+// scrolls the rows but has no separate selection state.
+private final class InboxTableView: NSTableView {
+  private weak var pressedRow: NativeThreadRowView?
+
+  override func mouseDown(with event: NSEvent) {
+    let index = row(at: convert(event.locationInWindow, from: nil))
+    guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeThreadRowView else { return }
+    pressedRow = cell
+    cell.mouseDown(with: event)
   }
 
-  override func setProps(_ p: [String:String]) {
-    row.rowKey = p["thread"] ?? ""
-    row.sender = p["sender"] ?? ""
-    row.subject = p["subject"] ?? ""
-    row.preview = p["snippet"] ?? ""
-    row.dateText = p["stamp"] ?? ""
-    row.messageCount = Int(p["count"] ?? "") ?? 1
-    row.unread = p["unread"] == "true"
-    row.done = p["done"] == "true"
-    row.pinned = p["pinned"] == "true"
-    row.hasAttachments = p["attachment"] == "true"
-    row.showPreview = p["previews"] == "true"
+  override func mouseUp(with event: NSEvent) {
+    pressedRow?.mouseUp(with: event)
+    pressedRow = nil
+  }
+
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    guard let hit = super.hitTest(point) else { return nil }
+    if hit is NSButton { return hit }
+    let index = row(at: convert(point, from: superview))
+    guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: false),
+      let parent = cell.superview else { return hit }
+    return cell.hitTest(parent.convert(point, from: superview)) as? NSButton ?? self
+  }
+}
+
+private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+  private static let cellID = NSUserInterfaceItemIdentifier("mail")
+  let table = InboxTableView()
+  var rows: [MailRow] = []
+  var previews = true
+  var send: ((String) -> Void)?
+
+  override init() {
+    super.init()
+    table.headerView = nil
+    table.style = .plain
+    table.gridStyleMask = []
+    table.intercellSpacing = .zero
+    table.backgroundColor = .clear
+    table.selectionHighlightStyle = .none
+    table.rowHeight = 58
+    table.usesAutomaticRowHeights = false
+    table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+    let column = NSTableColumn(identifier: Self.cellID)
+    column.resizingMask = .autoresizingMask
+    table.addTableColumn(column)
+    table.delegate = self
+    table.dataSource = self
+  }
+
+  func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+  func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
+    let row = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? NativeThreadRowView
+      ?? NativeThreadRowView(frame: .zero)
+    row.identifier = Self.cellID
+    let item = rows[index]
+    row.rowKey = item.id
+    row.sender = item.sender
+    row.subject = item.subject
+    row.preview = item.snippet
+    row.dateText = item.date
+    row.messageCount = item.count
+    row.unread = item.unread
+    row.done = item.done
+    row.pinned = item.pinned
+    row.hasAttachments = item.attachment
+    row.showPreview = previews
+    row.action = { [weak self] action in
+      let op: String
+      switch action {
+      case "open": op = item.unread ? "openUnread" : "open"
+      case "read": op = item.unread ? "read" : "unread"
+      default: op = action
+      }
+      self?.send?(op + ":" + item.id)
+    }
     row.refresh()
+    return row
+  }
+}
+
+final class MailList: ExactNativeInstance {
+  private let scroll = NSScrollView()
+  private let source = MailTable()
+  private var payload = ""
+  private var listContext = ""
+  override var view: NSView { scroll }
+
+  init(_ props: [String:String], _ events: ExactNativeEvents) throws {
+    super.init(events: events)
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.automaticallyAdjustsContentInsets = false
+    scroll.contentInsets = NSEdgeInsets(top: 0, left: 18, bottom: 20, right: 18)
+    source.table.autoresizingMask = [.width]
+    scroll.documentView = source.table
+    source.send = { events.message($0) }
+    try setProps(props)
+  }
+
+  override func setProps(_ props: [String:String]) throws {
+    let next = props["threadRows"] ?? "[]"
+    let context = props["listContext"] ?? ""
+    let previews = props["previews"] == "true"
+    if next != payload || previews != source.previews {
+      if next != payload {
+        source.rows = try JSONDecoder().decode([MailRow].self, from: Data(next.utf8))
+        payload = next
+      }
+      source.previews = previews
+      source.table.reloadData()
+    }
+    if context != listContext {
+      listContext = context
+      if !source.rows.isEmpty { source.table.scrollRowToVisible(0) }
+    }
   }
 }

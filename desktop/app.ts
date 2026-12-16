@@ -6,8 +6,10 @@ import {
   disconnect,
   download,
   fileBytes,
+  pendingEmails,
   removeThread,
   saveAccount,
+  batchSessions,
   sync,
   type CachedThread,
   type Letter,
@@ -48,7 +50,11 @@ export const grants = [
 // Exact opens one handle per operation. Serialize the callers so the same file is never opened twice.
 let tail: Promise<unknown> = Promise.resolve();
 function use<T>(storage: Storage, work: (db: Database) => Promise<T>) {
-  const result = tail.then(async () => {
+  // An async continuation retains the calling Exact request even if a mailbox
+  // read ahead of it was cancelled while waiting for SQLite.
+  const previous = tail;
+  const result = (async () => {
+    await previous;
     const db = await storage.sqlite.open(path);
     try {
       await db.transaction([
@@ -67,7 +73,7 @@ function use<T>(storage: Storage, work: (db: Database) => Promise<T>) {
     } finally {
       await db.close();
     }
-  });
+  })();
   tail = result.catch(() => {});
   return result;
 }
@@ -96,12 +102,16 @@ function initials(name: string) {
     .toUpperCase();
 }
 const sources: Sources = {
-  mailbox: ([account, page, query, sender, limit, showDone, locale, zone, now], _, storage) =>
+  mailbox: ([account, page, query, sender, showDone, locale, zone, now], _, storage) =>
     use(storage, async (db) => {
       const list = await accounts(db);
+      const selected = list.filter((a) => !account || a.email === account);
       const result: Result<'mailbox'> = {
-        accounts: list.map(({ email }) => ({ email })),
-        threads: [],
+        hasMail: false,
+        needsDownload: selected.length > 0 && selected.every((a) => a.paused),
+        hiddenDone: false,
+        accounts: list.map(({ email, slot }) => ({ email, slot })),
+        threadRows: '[]',
         senders: [],
         total: 0,
         inbox: 0,
@@ -198,10 +208,11 @@ const sources: Sources = {
               rows.push(t);
           } else if (
             (!account || account === t.accountId) &&
-            (showDone || !t.done) &&
             !t.from.some((f) => decisions.get(f) === 'blocked')
-          )
-            rows.push(t);
+          ) {
+            if (showDone || !t.done) rows.push(t);
+            else result.hiddenDone = true;
+          }
         }
         if (batch.length < 40) break;
         offset += batch.length;
@@ -215,24 +226,27 @@ const sources: Sources = {
           (s) => visible.has(s.email) && s.blocked === (page === 'Blocked'),
         );
       } else {
+        result.hasMail = rows.length > 0;
         const matches = query ? (createMailSearch(rows)(query, rows) as CachedThread[]) : rows;
         const pins = matches.filter((t) => t.pinned);
         result.inbox = matches.length;
         result.pins = pins.length;
         const displayed = page === 'Pinned' ? pins : matches;
         result.total = displayed.length;
-        result.threads = displayed.slice(0, limit).map((t) => ({
-          id: t.id,
-          count: t.messageCount,
-          sender: nameOf(t.sender),
-          subject: t.subject,
-          snippet: t.preview || t.snippet,
-          date: stamp(t.receivedAt),
-          unread: t.unread,
-          pinned: t.pinned,
-          done: t.done,
-          attachment: t.hasAttachments,
-        }));
+        result.threadRows = JSON.stringify(
+          displayed.map((t) => ({
+            id: t.id,
+            count: t.messageCount,
+            sender: nameOf(t.sender),
+            subject: t.subject,
+            snippet: t.preview || t.snippet,
+            date: stamp(t.receivedAt),
+            unread: t.unread,
+            pinned: t.pinned,
+            done: t.done,
+            attachment: t.hasAttachments,
+          })),
+        );
       }
       return result;
     }),
@@ -286,9 +300,31 @@ const sources: Sources = {
           }),
       };
     }),
-  update: ([op, id, value, now, muted], store, storage) =>
-    use(storage, async (db) => {
-      const reply = { unread: 0, error: '', status: '', more: false, notice: '', path: '' };
+  update: ([op, id, value, now, muted, slots, autoAttachments], store, storage) => {
+    const sessions = [
+      'sync',
+      'continue',
+      'file',
+      'Trash',
+      'Trash thread',
+      'archive',
+      'read',
+      'unread',
+    ].includes(op)
+      ? batchSessions(store, slots)
+      : store;
+    return use(storage, async (db) => {
+      const reply = {
+        total: 0,
+        completed: 0,
+        syncUpdate: ['sync', 'continue', 'download', 'Clear cache', 'Disconnect'].includes(op),
+        unread: 0,
+        error: '',
+        status: '',
+        more: false,
+        notice: '',
+        path: '',
+      };
       const list = await accounts(db);
       switch (op) {
         case 'connect':
@@ -297,6 +333,7 @@ const sources: Sources = {
         case 'Disconnect': {
           const a = list.find((a) => a.email === id);
           if (a) await disconnect(db, store, a);
+          reply.more = list.some((other) => other !== a && !other.paused && other.queue.length > 0);
           break;
         }
         case 'Clear cache':
@@ -309,6 +346,9 @@ const sources: Sources = {
             await saveAccount(db, {
               ...a,
               queue: [],
+              retry: [],
+              emailCounts: {},
+              total: 0,
               initial: true,
               cursor: '',
               paused: true,
@@ -318,30 +358,48 @@ const sources: Sources = {
           break;
         case 'download': {
           for (const a of list.filter((a) => !id || a.email === id)) {
-            await saveAccount(db, { ...a, queue: [], initial: true, cursor: '', paused: false });
+            // A connected mailbox keeps its history cursor even after the queue drains.
+            // New and cleared mailboxes already have an empty cursor for the initial listing.
+            if (a.paused) await saveAccount(db, { ...a, paused: false });
             reply.more = true;
           }
           break;
         }
-        case 'sync': {
+        case 'sync':
+        case 'continue': {
           const notices: string[] = [],
             errors: string[] = [];
+          let waiting = 0;
           for (const a of list) {
             if (a.paused) continue;
-            try {
-              const arrivals = await sync(db, store, a);
-              if (!muted.includes(a.email)) notices.push(...arrivals);
-            } catch (error) {
-              errors.push(a.email + ' · ' + messageFor(error));
-              continue;
+            // A continuation drains existing work. Only the minute poll asks for new history.
+            if (op === 'sync' || a.queue.length) {
+              try {
+                const result = await sync(db, sessions, a, op === 'sync', autoAttachments);
+                if (!muted.includes(a.email)) notices.push(...result.notices);
+                if (result.error) errors.push(result.error);
+                if (a.queue.length) reply.more = true;
+              } catch (error) {
+                errors.push(messageFor(error));
+              }
             }
-            if (a.queue.length) reply.more = true;
+            const deferred = pendingEmails(a, a.retry ?? []);
+            const remaining = pendingEmails(a, a.queue) + deferred;
+            const total = Math.max(remaining, a.total ?? 0);
+            reply.total += total;
+            reply.completed += total - remaining;
+            waiting += deferred;
           }
           reply.error = errors.join(' · ');
           reply.notice =
             notices.length > 1 ? notices.length + ' new conversations' : (notices[0] ?? '');
-          const remaining = list.reduce((n, a) => n + a.queue.length, 0);
-          if (remaining) reply.status = remaining + ' conversations left to download';
+          if (reply.total)
+            reply.status =
+              reply.completed +
+              ' of ' +
+              reply.total +
+              (reply.total === 1 ? ' email downloaded.' : ' emails downloaded.');
+          if (waiting) reply.status += ' Retrying ' + waiting + ' on the next sync.';
           break;
         }
         case 'decide':
@@ -366,7 +424,7 @@ const sources: Sources = {
           const t: CachedThread = JSON.parse(String(row[0]));
           const a = list.find((a) => a.email === t.accountId);
           if (!a) throw Error('This account is disconnected.');
-          const request = client(a, store);
+          const request = client(a, sessions);
           if (op === 'file') {
             const file = (await letters(db, key))
               .flatMap((m) => m.files)
@@ -390,7 +448,7 @@ const sources: Sources = {
             if (!(await letters(db, key)).some((m) => m.id === id))
               throw Error('Message is no longer available.');
             await request('/messages/' + id + '/trash', {});
-            await download(db, a, request, t.threadId);
+            await download(db, a, request, t.threadId, autoAttachments);
           } else if (op === 'archive' || op === 'read' || op === 'unread') {
             await request(
               '/threads/' + t.threadId + '/modify',
@@ -414,13 +472,17 @@ const sources: Sources = {
         if (!muted.includes(String(email))) reply.unread += Number(count);
       return reply;
     }).catch((error) => ({
+      syncUpdate: op === 'sync' || op === 'continue',
+      total: 0,
+      completed: 0,
       unread: 0,
       error: messageFor(error),
       status: '',
       more: false,
       notice: '',
       path: '',
-    })),
+    }));
+  },
 };
 export const answer: Answer = (source, args, store, storage, native) =>
   sources[source](args, store, storage, native);

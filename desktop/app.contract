@@ -3,17 +3,7 @@ use showNotification, requestNotificationPermission, NotificationStatus, setAppB
 
 shape Account
   email: string
-shape Thread
-  id: string
-  count: number
-  sender: string
-  subject: string
-  snippet: string
-  date: string
-  unread: bool
-  pinned: bool
-  done: bool
-  attachment: bool
+  slot: number
 shape Sender
   email: string
   name: string
@@ -22,8 +12,11 @@ shape Sender
   blocked: bool
   count: number
 shape Mailbox
+  hasMail: bool
+  needsDownload: bool
+  hiddenDone: bool
   accounts: Account[]
-  threads: Thread[]
+  threadRows: string
   senders: Sender[]
   total: number
   inbox: number
@@ -63,6 +56,9 @@ shape Detail
   subject: string
   messages: Letter[]
 shape ResultInfo
+  syncUpdate: bool
+  total: number
+  completed: number
   error: string
   status: string
   more: bool
@@ -89,10 +85,10 @@ component Miwa
   state closing = false
   state mailQuery = ""
   state mailPage = "Inbox"
-  state limit = 60
   state showDone = false
   state remote = ""
   state previews = true persist
+  state autoAttachments = false persist
   state notify = false persist
   state badge = true persist
   state quiet = false persist
@@ -105,33 +101,40 @@ component Miwa
   state target = ""
   state trashThread = ""
   state syncing = false
-  resource boxData = mailbox(account, page, query, sender, limit, showDone, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
+  state downloadTotal = 0
+  state downloaded = 0
+  state syncStatus = ""
+  resource boxData = mailbox(account, page, query, sender, showDone, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
   resource detail = conversation(selected, messageId, clock.formatLocale, clock.timeZone) as shape Detail else empty()
-  mutation changed as shape ResultInfo refreshes boxData, detail then finish
+  mutation changed as shape ResultInfo queue refreshes boxData, detail then finish
   mutation permission as shape NotificationStatus
   mutation composed as shape ComposeResult
   derive busy = pending(changed)
   derive problem = match changed { case some(r) => r.error, case none => "" }
-  derive status = match changed { case some(r) => r.status, case none => "" }
   derive reviewing = page == "Gatekeeper" or page == "Blocked"
   task first mount
     after(800, sync)
   task periodic mount
     every(60000, sync)
-  task download when syncing and not busy
-    after(250, sync)
+  task download when syncing
+    every(350, sync)
   action sync
     if not busy and (syncing or boxData.accounts.length > 0)
-      send changed = update("sync", "", "", clock.epochAtZero + performanceNow(), muted)
+      send changed = update((syncing and downloadTotal > 0 ? "continue" : "sync"), "", "", clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action finish
     if closing and problem == ""
       selected = ""
       messageId = ""
     closing = false
-    if match changed { case some(r) => r.more, case none => false }
-      syncing = true
-    else
-      syncing = false
+    match changed
+      case some(r)
+        if r.syncUpdate
+          syncing = r.more
+          downloadTotal = r.total
+          downloaded = r.completed
+          syncStatus = r.status
+      case none
+        syncing = false
     let path = match changed { case some(r) => r.path, case none => "" }
     if path != ""
       saveFile("attachment", path, path.slice(14))
@@ -151,18 +154,14 @@ component Miwa
     query = ""
     messageId = ""
     confirm = ""
-    limit = 60
   action choose(a: string)
     account = a
     navigateTo("Inbox")
   action searchFor(q: string)
     query = q
-    limit = 60
-  action more
-    limit = limit + 60
   action changeItem(op: string, id: string, value: string)
     if not busy
-      send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted)
+      send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action toggleDone
     showDone = not showDone
   action images(id: string)
@@ -179,7 +178,6 @@ component Miwa
   action review(email: string)
     sender = email
     selected = ""
-    limit = 60
   action decide(email: string, decision: string)
     changeItem("decide", email, decision)
     review("")
@@ -214,12 +212,14 @@ component Miwa
       send composed = composeEmail(to=(kind == "Reply" ? m.reply : m.all), subject=`Re: ${detail.subject}`, body=m.quote)
   action selectTab(tab: string)
     page = tab
-    limit = 60
-  action rowEvent(t: Thread, op: string)
-    if op == "open"
-      openThread(t.id, t.unread, "")
+  action rowEvent(event: string)
+    let split = event.indexOf(":")
+    let op = event.slice(0, split)
+    let id = event.slice(split + 1)
+    if op == "open" or op == "openUnread"
+      openThread(id, op == "openUnread", "")
     else
-      changeItem((op == "read" and not t.unread ? "unread" : op), t.id, "")
+      changeItem(op, id, "")
   action collapse(id: string)
     folded = folded.includes(id) ? folded.filter(x => x != id) : folded.concat([id])
   action showAddresses(id: string)
@@ -278,6 +278,7 @@ component Miwa
       changeItem("Clear cache", "", "")
       choose("")
       previews = true
+      autoAttachments = false
       notify = false
       badge = true
       sound = true
@@ -287,6 +288,8 @@ component Miwa
       startHour = "22"
       endHour = "7"
       clearAppBadge()
+    else if op == "autoAttachments"
+      autoAttachments = not autoAttachments
     else if op == "previews"
       previews = not previews
     else if op == "notify"
@@ -323,6 +326,7 @@ component Miwa
         done=detail.done
         busy=busy
         previews=previews
+        autoAttachments=autoAttachments
         notify=notify
         badge=badge
         sound=sound
@@ -331,7 +335,10 @@ component Miwa
         startHour=startHour
         endHour=endHour
         silenced=muted.join("\n")
-        syncStatus=status
+        syncStatus=syncStatus
+        downloading=syncing
+        downloadTotal=downloadTotal
+        downloaded=downloaded
         problem=problem
         denied=(match permission { case some(p) => p.state == "denied", case none => false })
         message=toolbar
@@ -348,10 +355,10 @@ component Miwa
       if failed(boxData) or failed(detail) or failed(changed)
         column flex=1 align-items="center" justify-content="center"
           miwa-empty width=460
-            height=220
+            height=330
             symbol="exclamationmark.triangle"
-            heading="The mail drawer is stuck."
-            caption="Miwa couldn’t load your mail."
+            heading="Couldn’t load your mail"
+            caption="Try again to refresh your inbox."
             button="Try Again"
             press=sync
       else if selected != ""
@@ -472,41 +479,80 @@ component Miwa
       else if boxData.accounts.length == 0
         column flex=1 align-items="center" justify-content="center"
           miwa-empty width=460
-            height=220
-            symbol="envelope"
-            heading="We couldn't find any inboxes."
-            caption="Connect a Gmail account and download the inbox to get started."
+            height=330
+            heading="Welcome to Miwa"
+            caption="Connect Gmail to bring your inboxes together and read your mail offline."
             button="Connect Gmail"
             press=changeItem("connect", "", "")
             busy=busy
             testId="connect"
-      else
-        scroll flex=1 min-height=0
-          column padding="8px 18px 20px"
+      else if boxData.total == 0
+        column flex=1 padding="8px 18px 20px"
+          if boxData.hasMail
             miwa-tabs height=58 page=page inbox=boxData.inbox pinned=boxData.pins message=selectTab
-            if boxData.total == 0
+          column flex=1 align-items="center" justify-content="center"
+            if query != ""
               miwa-empty width=460
-                height=220
-                align-self="center"
-                symbol=(query == "" ? "tray" : "magnifyingglass")
-                heading=(query == "" ? "Nothing here yet." : "No matching messages.")
-                caption=(query != "" ? "Try another term, or use subject:, sender:, attachment: or body: to narrow your search." : page == "Pinned" ? "No messages have been Pinned." : account == "" ? "Open Settings to download your connected inboxes and get started." : `Open Settings to download ${account} and get started.`)
-            for t in boxData.threads key=t.id
-              miwa-row height=58
-                thread=t.id
-                sender=t.sender
-                subject=t.subject
-                snippet=t.snippet
-                stamp=t.date
-                count=t.count
-                unread=t.unread
-                done=t.done
-                pinned=t.pinned
-                attachment=t.attachment
-                previews=previews
-                opacity=(t.done ? 0.45 : 1)
-                message=rowEvent(t)
-                testId=t.id
-            if boxData.total > limit
-              button press=more
-                text "Show more"
+                height=330
+                symbol="magnifyingglass"
+                heading="No matches"
+                caption="Try a different name or a few words from the subject line."
+                button="Clear search"
+                press=searchFor("")
+            else if page == "Pinned"
+              miwa-empty width=460
+                height=330
+                symbol="pin.fill"
+                heading="No pinned mail"
+                caption="Pin a conversation in your inbox to keep it here for later."
+                button="Back to inbox"
+                press=selectTab("Inbox")
+            else if syncing
+              miwa-empty width=460
+                height=330
+                symbol="arrow.down"
+                heading="Downloading mail"
+                caption="Your conversations will appear here as they arrive."
+            else if boxData.needsDownload
+              miwa-empty width=460
+                height=330
+                symbol="arrow.down"
+                heading="Your inbox is connected"
+                caption="Download your recent mail to read it on this Mac, even when you’re offline."
+                button="Download mail"
+                busy=busy
+                press=changeItem("download", account, "")
+            else if problem != ""
+              miwa-empty width=460
+                height=330
+                symbol="exclamationmark.triangle"
+                heading="Couldn’t check for mail"
+                caption="Check your connection and try again."
+                button="Try again"
+                busy=busy
+                press=sync
+            else if boxData.hiddenDone
+              miwa-empty width=460
+                height=330
+                symbol="checkmark"
+                heading="You’re all caught up"
+                caption="You’ve marked everything in this inbox as done."
+                button="Show done"
+                press=toggleDone
+            else
+              miwa-empty width=460
+                height=330
+                symbol="checkmark"
+                heading="You’re all caught up"
+                caption="New mail will appear here."
+      else
+        column flex=1 min-height=0 padding-top=8
+          column padding="0 18px"
+            miwa-tabs height=58 page=page inbox=boxData.inbox pinned=boxData.pins message=selectTab
+          miwa-list flex=1
+            min-height=0
+            threadRows=boxData.threadRows
+            previews=previews
+            listContext=(account + "\n" + page + "\n" + query)
+            message=rowEvent
+            testId="mail-list"

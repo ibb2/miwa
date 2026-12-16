@@ -19,25 +19,6 @@ extension View {
     }
 }
 
-final class MailPlaceholder: ExactNativeInstance {
-    let host = NSHostingView(rootView: AnyView(EmptyView()))
-    override var view: NSView { host }
-    init(_ props: [String:String], _ events: ExactNativeEvents) {
-        super.init(events: events)
-        setProps(props)
-    }
-    override func setProps(_ p: [String:String]) {
-        host.rootView = AnyView(VStack(spacing: 8) {
-            ContentUnavailableView(p["heading"] ?? "", systemImage: p["symbol"] ?? "tray",
-                                   description: Text(p["caption"] ?? ""))
-            if let label = p["button"], !label.isEmpty {
-                Button(label) { [events] in events.press() }
-                    .prominentMailButton().disabled(p["busy"] == "true")
-            }
-        }.frame(width: 460, height: 220))
-    }
-}
-
 final class MailTabs: ExactNativeInstance {
     let host = NSHostingView(rootView: AnyView(EmptyView()))
     override var view: NSView { host }
@@ -46,16 +27,17 @@ final class MailTabs: ExactNativeInstance {
         setProps(props)
     }
     override func setProps(_ p: [String:String]) {
-        host.rootView = AnyView(HStack(spacing: 12) {
+        host.rootView = AnyView(HStack(spacing: 22) {
             ForEach(["Inbox", "Pinned"], id: \.self) { [events] name in
                 let count = Int(p[name.lowercased()] ?? "") ?? 0
                 let label = name + "  " + count.formatted()
-                let button = Button(label) { events.message(name) }
+                let selected = name == p["page"]
+                Button(label) { events.message(name) }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
                     .accessibilityLabel("\(name), \(count) \(count == 1 ? "email" : "emails")")
-                Group {
-                    if name == p["page"] { button.prominentMailButton() }
-                    else { button.buttonStyle(.plain) }
-                }.frame(width: max(84, CGFloat(label.count * 5 + 36)), height: 40)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer()
         })

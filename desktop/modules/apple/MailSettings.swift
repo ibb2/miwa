@@ -9,6 +9,7 @@ struct MailSettings: View {
                         ("Accounts","person.crop.circle"),("Data","internaldrive")]
     private var accounts: [String] { (props["accounts"] ?? "").split(separator: "\n").map(String.init) }
     private var busy: Bool { props["busy"] == "true" }
+    private var downloading: Bool { props["downloading"] == "true" }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -59,14 +60,15 @@ struct MailSettings: View {
         Group {
             Section("Offline mail") {
                 row("arrow.down.circle","Initial mail download","Download up to 1,000 inbox emails per account. New mail syncs automatically afterwards.") {
-                    Button("Download all",systemImage: "arrow.down") { events.message("download:") }.disabled(busy || accounts.isEmpty)
+                    Button("Download all",systemImage: "arrow.down") { events.message("download:") }.disabled(busy || downloading || accounts.isEmpty)
                 }
+                toggle("autoAttachments","paperclip","Download attachments automatically","Save attachments up to 2 MB for offline use as mail syncs. Larger files download when selected.")
             }
             Section("Mailboxes") {
                 if accounts.isEmpty { empty("Add a Gmail account in Accounts to start downloading mail.") }
                 ForEach(accounts,id: \.self) { email in
                     row("tray",email,"") {
-                        Button("Download") { events.message("download:"+email) }.disabled(busy)
+                        Button("Download") { events.message("download:"+email) }.disabled(busy || downloading)
                     }
                 }
             }

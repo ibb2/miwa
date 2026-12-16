@@ -1,4 +1,4 @@
-import { oauth } from '@exact/oauth';
+import { oauth, OAuthError, type OAuthStore } from '@exact/oauth';
 import type { Database, Store } from './app.contract.d.ts';
 import {
   collectLeafParts,
@@ -13,7 +13,7 @@ import {
 } from './mail/gmail-content';
 import { collectChangedThreadIds, type GmailHistoryPage } from './mail/history';
 import { mailCategoryForLabels } from './mail/inbox-tabs';
-import { mapWithConcurrency } from './mail/async';
+import { mapWithConcurrency, messageFor } from './mail/async';
 import type { MailThreadSummary } from './mail/types';
 
 const api = 'https://gmail.googleapis.com';
@@ -43,6 +43,10 @@ export type Account = {
   slot: number;
   cursor: string;
   queue: string[];
+  retry?: string[];
+  total?: number;
+  // Pending inbox emails per thread. Older saved queues contain only thread IDs.
+  emailCounts?: Record<string, number>;
   initial: boolean;
   paused?: boolean;
   since: number;
@@ -106,7 +110,47 @@ class GmailError extends Error {
     );
   }
 }
-export function client(a: Account, store: Store) {
+// Exact can release the store while SQLite or Gmail is in flight. Keep only
+// this update's sessions, and use the live store under the OAuth refresh lock.
+export function batchSessions(store: OAuthStore, slots: number[]): OAuthStore {
+  const sessions = new Map<string, string | null>();
+  for (const slot of slots) {
+    const key = keys[slot];
+    sessions.set(key, store.get(key));
+  }
+  let refreshing: Promise<void> | undefined;
+  return {
+    get: (key) => sessions.get(key) ?? null,
+    set(key, value) {
+      store.set(key, value);
+      sessions.set(key, value);
+    },
+    forget(key) {
+      store.forget(key);
+      sessions.delete(key);
+    },
+    async exclusive(key, work) {
+      // Two concurrent Gmail requests may receive a 401 for the same token.
+      while (refreshing) await refreshing;
+      const run = store.exclusive
+        ? store.exclusive(key, () => {
+            sessions.set(key, store.get(key));
+            return work();
+          })
+        : work();
+      refreshing = run.then(
+        () => {},
+        () => {},
+      );
+      try {
+        return await run;
+      } finally {
+        refreshing = undefined;
+      }
+    },
+  };
+}
+export function client(a: Account, store: OAuthStore) {
   return async function request<T>(path: string, body?: object): Promise<T> {
     const response = await providers[a.slot].fetch(
       store,
@@ -117,7 +161,7 @@ export function client(a: Account, store: Store) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }
-        : {},
+        : { exactTimeout: 30000 },
     );
     if (!response.ok) throw new GmailError(response.status, a.email);
     return (await response.json()) as T;
@@ -139,12 +183,29 @@ async function partData(request: Request, file: FilePart) {
     await request<{ data: string }>('/messages/' + file.message + '/attachments/' + file.attachment)
   ).data;
 }
+// Split large MIME parts on base64 quartet boundaries to stay within Exact's
+// per-turn execution budget, including when a message has several attachments.
+declare const scheduler: { yield(): Promise<void> };
+async function decodePart(data: string) {
+  const chunk = 32 * 1024;
+  if (data.length <= chunk) return decodeBase64UrlBytes(data);
+  const bytes = new Uint8Array(Math.ceil(data.length / 4) * 3);
+  let offset = 0;
+  for (let i = 0; i < data.length; i += chunk) {
+    const part = decodeBase64UrlBytes(data.slice(i, i + chunk));
+    bytes.set(part, offset);
+    offset += part.length;
+    await scheduler.yield();
+  }
+  return bytes.subarray(0, offset);
+}
+
 export async function fileBytes(db: Database, thread: string, request: Request, file: FilePart) {
   const cached = (
     await db.query('SELECT data FROM files WHERE thread=? AND id=?', [thread, file.id])
   ).rows[0];
   if (cached && cached[0] instanceof Uint8Array) return cached[0];
-  return decodeBase64UrlBytes(await partData(request, file));
+  return decodePart(await partData(request, file));
 }
 export async function removeThread(db: Database, id: string) {
   await db.transaction([
@@ -152,7 +213,14 @@ export async function removeThread(db: Database, id: string) {
     { sql: 'DELETE FROM threads WHERE id=?', params: [id] },
   ]);
 }
-async function letter(db: Database, thread: string, request: Request, m: Message, own: string) {
+async function letter(
+  db: Database,
+  thread: string,
+  request: Request,
+  m: Message,
+  own: string,
+  autoAttachments: boolean,
+) {
   const inline = new Map<string, string>();
   const headers = m.payload?.headers ?? [];
   const addresses = parseAddresses(m.id, headers);
@@ -173,29 +241,29 @@ async function letter(db: Database, thread: string, request: Request, m: Message
       data: part.body?.data,
     };
     if (isBodyPart(part)) {
-      const text = new TextDecoder().decode(decodeBase64UrlBytes(await partData(request, file)));
+      const text = new TextDecoder().decode(await decodePart(await partData(request, file)));
       (part.mimeType === 'text/plain' ? plain : html).push(text);
     } else if (part.filename || file.attachment || contentId(part)) {
       const cid = contentId(part);
-      // Keep ordinary attachments offline. Fetch large parts on demand to bound each SQLite transfer.
-      if ((part.body?.size ?? 0) <= 2 * 1024 * 1024) {
-        const data = await partData(request, file);
-        if (cid && /^image\/[a-z0-9.+-]+$/i.test(part.mimeType ?? '')) {
-          inline.set(
-            cid,
-            'data:' + part.mimeType + ';base64,' + data.replace(/-/g, '+').replace(/_/g, '/'),
-          );
-        }
-        if (data) {
-          await db.execute('INSERT OR REPLACE INTO files(thread,id,data) VALUES(?,?,?)', [
-            thread,
-            file.id,
-            decodeBase64UrlBytes(data),
-          ]);
-          file.data = undefined;
-        }
+      // Gmail can include small parts in the message itself. Only request
+      // separate attachment data when offline attachment storage is enabled.
+      const cache = autoAttachments && (part.body?.size ?? 0) <= 2 * 1024 * 1024;
+      const data = cache ? await partData(request, file) : file.data;
+      if (data && cid && /^image\/[a-z0-9.+-]+$/i.test(part.mimeType ?? '')) {
+        inline.set(
+          cid,
+          'data:' + part.mimeType + ';base64,' + data.replace(/-/g, '+').replace(/_/g, '/'),
+        );
       }
-      if (!cid || part.filename) files.push(file);
+      if (cache && data) {
+        await db.execute('INSERT OR REPLACE INTO files(thread,id,data) VALUES(?,?,?)', [
+          thread,
+          file.id,
+          await decodePart(data),
+        ]);
+        file.data = undefined;
+      }
+      if (!cid || part.filename || (!data && file.attachment)) files.push(file);
     }
   }
   const from = addresses.find((a) => a.kind === 'from');
@@ -219,7 +287,13 @@ async function letter(db: Database, thread: string, request: Request, m: Message
   };
 }
 export type Letter = Awaited<ReturnType<typeof letter>>;
-export async function download(db: Database, a: Account, request: Request, threadId: string) {
+export async function download(
+  db: Database,
+  a: Account,
+  request: Request,
+  threadId: string,
+  autoAttachments: boolean,
+) {
   const id = a.email + ':' + threadId;
   let messages: Message[];
   try {
@@ -235,9 +309,11 @@ export async function download(db: Database, a: Account, request: Request, threa
   const latest = inbox[inbox.length - 1];
   if (!latest) {
     await removeThread(db, id);
-    return;
+    return { count: 0, notice: undefined };
   }
-  const letters = await mapWithConcurrency(messages, 2, (m) => letter(db, id, request, m, a.email));
+  const letters: Letter[] = [];
+  for (const m of messages)
+    letters.push(await letter(db, id, request, m, a.email, autoAttachments));
   const subject = header(messages[0].payload?.headers, 'Subject') || '(No subject)';
   const files = letters.flatMap((l) => l.files);
   const summary: CachedThread = {
@@ -277,27 +353,38 @@ export async function download(db: Database, a: Account, request: Request, threa
       JSON.stringify(letters),
     ],
   );
-  if (
+  const notify =
     summary.unread &&
     summary.receivedAt >= a.since &&
-    (!previous || Number(previous[0]) < summary.receivedAt)
-  )
-    return summary;
+    (!previous || Number(previous[0]) < summary.receivedAt);
+  return { count: inbox.length, notice: notify ? summary : undefined };
 }
 
-// Capture the history cursor before listing so mail arriving during a download is replayed.
+export function pendingEmails(a: Account, ids: string[]) {
+  return ids.reduce((sum, id) => sum + (a.emailCounts?.[id] ?? 1), 0);
+}
+
+// List message references so a single thread can contribute several inbox emails.
+// Fetch the full conversation only once, keeping the existing 1,000-thread limit.
 async function baseline(request: Request, a: Account) {
   const profile = await request<{ historyId: string }>('/profile');
-  const ids = new Set<string>();
+  const counts = new Map<string, number>();
+  const seen = new Set<string>();
   let page = '';
   do {
-    const result = await request<{ threads?: { id: string }[]; nextPageToken?: string }>(
-      '/threads?labelIds=INBOX&maxResults=500' + page,
-    );
-    for (const t of result.threads ?? []) ids.add(t.id);
+    const result = await request<{
+      messages?: { id: string; threadId: string }[];
+      nextPageToken?: string;
+    }>('/messages?labelIds=INBOX&maxResults=500' + page);
+    for (const { id, threadId } of result.messages ?? []) {
+      if (seen.has(id) || (counts.size >= 1000 && !counts.has(threadId))) continue;
+      seen.add(id);
+      counts.set(threadId, (counts.get(threadId) ?? 0) + 1);
+    }
     page = result.nextPageToken ? '&pageToken=' + encodeURIComponent(result.nextPageToken) : '';
-  } while (page && ids.size < 1000);
-  a.queue = [...ids];
+  } while (page && counts.size < 1000);
+  a.queue = [...counts.keys()];
+  a.emailCounts = Object.fromEntries(counts);
   a.cursor = profile.historyId;
   a.initial = true;
 }
@@ -322,34 +409,79 @@ async function changes(db: Database, request: Request, a: Account) {
     ];
   }
 }
-export async function sync(db: Database, store: Store, a: Account) {
+export async function sync(
+  db: Database,
+  store: OAuthStore,
+  a: Account,
+  resuming: boolean,
+  autoAttachments: boolean,
+) {
   const request = client(a, store);
+  // Retry interrupted work once on resume. Failed items wait for the next
+  // sync so one bad thread cannot starve the rest of this download.
+  if (resuming && a.queue.length && a.retry?.length) {
+    a.queue = [...new Set([...a.retry, ...a.queue])];
+    a.retry = [];
+  }
   if (!a.queue.length) {
     await changes(db, request, a);
+    // Merge retries after new mail so a bad conversation never holds up history.
+    a.queue = [...new Set([...a.queue, ...(a.retry ?? [])])];
+    a.retry = [];
+    a.total = pendingEmails(a, a.queue);
+    if (!a.total) a.initial = false;
     await saveAccount(db, a);
   }
+  a.total ??= pendingEmails(a, a.queue);
+  const notices: string[] = [];
+  if (!a.queue.length) return { notices, error: '' };
   const blocked = new Set(
     (await db.query("SELECT email FROM decisions WHERE status='blocked'")).rows.map(([email]) =>
       String(email),
     ),
   );
-  const notices: string[] = [];
-  // Keep a failed batch queued until all of its writes succeed.
-  const batch = a.queue.slice(0, 12);
-  const results = await mapWithConcurrency(batch, 4, async (id) => {
+  const batch = a.queue.slice(0, 8);
+  const results = await mapWithConcurrency(batch, 2, async (id) => {
     try {
-      return await download(db, a, request, id);
-    } catch (e) {
-      return e instanceof Error ? e : Error(String(e));
+      return { ok: true as const, id, ...(await download(db, a, request, id, autoAttachments)) };
+    } catch (error) {
+      return { ok: false as const, id, error };
     }
   });
-  for (const item of results) {
-    if (item instanceof Error) throw item;
+  let error = '';
+  let backOff = false;
+  let networkFailures = 0;
+  for (const result of results) {
+    if (!result.ok) {
+      const cause = result.error;
+      error ||= messageFor(cause);
+      (a.retry ??= []).push(result.id);
+      if (cause instanceof OAuthError || (cause instanceof GmailError && cause.status >= 500)) {
+        networkFailures++;
+      }
+      // One timeout or server error can be specific to a single large thread.
+      // Stop immediately for an expired session or a quota refusal.
+      if (
+        (cause instanceof OAuthError && cause.signedOut) ||
+        (cause instanceof GmailError && [401, 403, 429].includes(cause.status))
+      )
+        backOff = true;
+      continue;
+    }
+    // Reconcile messages added or removed since listing, including history updates.
+    a.total += result.count - (a.emailCounts?.[result.id] ?? 1);
+    if (a.emailCounts) delete a.emailCounts[result.id];
+    const item = result.notice;
     if (item && !a.initial && !item.from.some((email) => blocked.has(email)))
       notices.push(item.sender + ' · ' + item.subject);
   }
   a.queue.splice(0, batch.length);
-  if (!a.queue.length) a.initial = false;
+  if (backOff || networkFailures === batch.length) {
+    a.retry = [...a.queue, ...(a.retry ?? [])];
+    a.queue = [];
+  } else if (!a.queue.length) {
+    a.initial = false;
+  }
   await saveAccount(db, a);
-  return notices;
+  return { notices, error };
 }

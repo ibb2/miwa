@@ -4,7 +4,7 @@ import WebKit
 final class MailModule: ExactModule {
     override class var views: [String: ExactNativeFactory] {
         ["miwa-toolbar": ExactNativeFactory { MailToolbar($0, $1) },
-         "miwa-row": ExactNativeFactory { ThreadRow($0, $1) },
+         "miwa-list": ExactNativeFactory { try MailList($0, $1) },
          "miwa-empty": ExactNativeFactory { MailPlaceholder($0, $1) },
          "miwa-address": ExactNativeFactory { MailAddressView($0, $1) },
          "miwa-tabs": ExactNativeFactory { MailTabs($0, $1) },

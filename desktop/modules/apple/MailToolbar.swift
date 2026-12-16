@@ -10,6 +10,98 @@ private final class ToolbarAnchor: NSView {
     }
 }
 
+// Keep the count visible and current while the pointer rests on the ring.
+private final class DownloadRing: NSProgressIndicator {
+    private let count = NSTextField(labelWithString: "")
+    private let tip = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: true)
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        style = .spinning
+        controlSize = .small
+        isDisplayedWhenStopped = true
+        setAccessibilityLabel("Inbox download")
+        tip.isOpaque = false
+        tip.backgroundColor = .clear
+        tip.hasShadow = true
+        tip.ignoresMouseEvents = true
+        tip.animationBehavior = .none
+        tip.isReleasedWhenClosed = false
+        let surface = NSVisualEffectView()
+        surface.material = .toolTip
+        surface.blendingMode = .behindWindow
+        surface.state = .active
+        surface.wantsLayer = true
+        surface.layer?.cornerRadius = 8
+        surface.layer?.cornerCurve = .continuous
+        surface.layer?.masksToBounds = true
+        surface.addSubview(count)
+        tip.contentView = surface
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(completed: Int, total: Int) {
+        isIndeterminate = total == 0
+        let text: String
+        if total > 0 {
+            stopAnimation(nil)
+            maxValue = Double(total)
+            doubleValue = Double(completed)
+            let unit = total == 1 ? "email" : "emails"
+            text = "\(completed.formatted()) of \(total.formatted()) \(unit) downloaded"
+        } else {
+            text = "Preparing download…"
+            startAnimation(nil)
+        }
+        setAccessibilityValueDescription(text)
+        let label = NSMutableAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .foregroundColor: NSColor.labelColor
+        ])
+        if total > 0 {
+            let prefix = "\(completed.formatted()) of \(total.formatted())"
+            label.addAttribute(.font, value: NSFont.monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold),
+                               range: NSRange(location: 0, length: prefix.utf16.count))
+        }
+        count.attributedStringValue = label
+        count.sizeToFit()
+        count.setFrameOrigin(NSPoint(x: 9, y: 6))
+        if tip.isVisible { positionTip() }
+    }
+
+    private func positionTip() {
+        guard let window else { return }
+        let anchor = window.convertToScreen(convert(bounds, to: nil))
+        let size = NSSize(width: count.frame.width + 18, height: count.frame.height + 12)
+        let x = max(window.frame.minX + 8, anchor.midX - size.width / 2)
+        tip.setFrame(NSRect(x: x.rounded(), y: (anchor.minY - size.height - 12).rounded(),
+                            width: size.width, height: size.height), display: true)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard let window, tip.parent == nil else { return }
+        tip.appearance = window.effectiveAppearance
+        positionTip()
+        window.addChildWindow(tip, ordered: .above)
+    }
+
+    private func hideTip() {
+        tip.parent?.removeChildWindow(tip)
+        tip.orderOut(nil)
+    }
+
+    override func mouseExited(with event: NSEvent) { hideTip() }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { hideTip() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+}
+
 final class MailToolbar: ExactNativeInstance {
     private let anchor = ToolbarAnchor()
     private let controller: ToolbarController
@@ -35,6 +127,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
     private var detail: Bool { props["detail"] == "true" }
     private var gate: Bool { props["gate"] == "true" }
     private var busy: Bool { props["busy"] == "true" }
+    private var downloading: Bool { props["downloading"] == "true" }
     init(_ events: ExactNativeEvents) { self.events = events }
 
     func install(in window: NSWindow) {
@@ -72,8 +165,11 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
             rebuild()
             return
         }
-        if !detail && !gate, let bar = window?.toolbar {
-            updateInbox(bar, previous: old)
+        if let bar = window?.toolbar {
+            if !detail && !gate { updateInbox(bar, previous: old) }
+            if ["downloading", "downloaded", "downloadTotal"].contains(where: { old[$0] != next[$0] }) {
+                updateProgress(bar)
+            }
         }
         if let search, old["account"] != next["account"] || search.currentEditor() == nil {
             let query = next["query"] ?? ""
@@ -103,16 +199,25 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
             default: break
             }
         }
-        if previous["busy"] != props["busy"] { updateProgress(bar) }
     }
 
     private func updateProgress(_ bar: NSToolbar) {
         let progress = NSToolbarItem.Identifier("progress")
         if let index = bar.items.firstIndex(where: { $0.itemIdentifier == progress }) {
-            if !busy { bar.removeItem(at: index) }
-        } else if busy, let index = bar.items.firstIndex(where: { $0.itemIdentifier.rawValue == "compose" }) {
-            bar.insertItem(withItemIdentifier: progress, at: index)
+            if !downloading {
+                bar.removeItem(at: index)
+            } else if let ring = bar.items[index].view as? DownloadRing {
+                configureProgress(ring)
+            }
+        } else if downloading {
+            let index = bar.items.firstIndex(where: { $0.itemIdentifier == .flexibleSpace }) ?? 1
+            bar.insertItem(withItemIdentifier: progress, at: min(index, bar.items.count))
         }
+    }
+
+    private func configureProgress(_ ring: DownloadRing) {
+        ring.update(completed: Int(props["downloaded"] ?? "") ?? 0,
+                    total: Int(props["downloadTotal"] ?? "") ?? 0)
     }
 
     private func updateGateButton(_ button: NSButton) {
@@ -141,13 +246,13 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
     private var items: [NSToolbarItem.Identifier] {
         var keys = detail || gate ? ["back"] : ["accounts"]
         if gate && !detail { keys.append("senders") }
+        if downloading { keys.append("progress") }
         keys.append("flex")
         if detail {
             keys += ["reply","replyAll","forward","space"]
             if !gate { keys += ["done","read","archive","pin","space"] }
             keys.append("trash")
         }
-        if busy { keys.append("progress") }
         if !detail {
             keys += ["compose", "space"]
             if !gate { keys += ["gate", "space", "showDone", "space"] }
@@ -171,7 +276,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         bar.showsBaselineSeparator = false
         window.toolbar = bar
         bar.isVisible = true
-        if !detail && !gate { updateProgress(bar) }
+        updateProgress(bar)
         if let selection, let search {
             window.makeFirstResponder(search)
             search.currentEditor()?.selectedRange = selection
@@ -244,11 +349,11 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
             return item
         }
         if key == "progress" {
-            let ring = NSProgressIndicator(frame: NSRect(x: 0,y: 0,width: 18,height: 18))
-            ring.style = .spinning
-            ring.startAnimation(nil)
+            let ring = DownloadRing()
+            configureProgress(ring)
             item.view = ring
-            item.label = "Syncing Mail"
+            item.isBordered = false
+            item.label = "Inbox download"
             return item
         }
         let controls = [
