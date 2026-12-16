@@ -22,6 +22,8 @@ Choose **Connect Gmail** in the empty inbox. To add another account, press **⌘
 
 In **Settings → Offline**, choose **Download all** or **Download** beside one account. Miwa downloads up to 1,000 inbox conversations per account and checks Gmail history every minute afterwards. Hover over the progress ring beside the inbox selector to see how many inbox emails have downloaded out of the total. Miwa retries failed conversations on the next sync. Settings lets you resume an interrupted download or disconnect an account. Attachments download when selected by default. Enable **Settings → Offline → Download attachments automatically** to cache files up to 2 MiB as mail syncs. Larger files still download on demand. Small files that Gmail includes in the message arrive with the email. Remote images and sender logos load by default when you open mail. This may tell senders that you opened a message. Turn off **Settings → Inbox → Load remote images** to block them.
 
+Sender icons use the sender’s domain. Miwa requests site icons from Google using the domain alone, with direct icons for selected brands. For personal photos, enable the People API in the Google Cloud project and choose **Settings → Accounts → Enable contact photos** for each mailbox. Google requests read access to contacts. Miwa matches the exact sender address and skips default profile images. Turning off remote images also stops these lookups.
+
 Pinning, marking done and reviewing senders are local actions. Search supports quoted phrases and the prefixes `subject:`, `sender:`, `body:` and `attachment:`. Reply and forward open the system mail composer.
 
 ## Source

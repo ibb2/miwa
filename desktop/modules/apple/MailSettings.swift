@@ -82,6 +82,14 @@ struct MailSettings: View {
             }
             ForEach(accounts,id: \.self) { email in
                 row("person.crop.circle","Gmail",email) {
+                    if (props["photoAccounts"] ?? "").split(separator: "\n").contains(Substring(email)) {
+                        Label("Contact photos", systemImage: "person.crop.circle.badge.checkmark")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("Enable contact photos…") { events.message("photos:"+email) }
+                            .disabled(busy)
+                            .help("Allow read access to Google Contacts to show sender photos.")
+                    }
                     Button("Disconnect…",role: .destructive) { confirmation = email }.disabled(busy)
                 }
             }

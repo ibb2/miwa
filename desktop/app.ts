@@ -3,6 +3,7 @@ import {
   accounts,
   client,
   connect,
+  contactPortraits,
   disconnect,
   download,
   fileBytes,
@@ -22,6 +23,7 @@ export const appId = 'com.ib.miwa';
 const path = 'app:/data/miwa.db';
 export const grants = [
   'net.fetch https://gmail.googleapis.com',
+  'net.fetch https://people.googleapis.com',
   'net.fetch https://accounts.google.com',
   'net.fetch https://oauth2.googleapis.com',
   'auth.session https://accounts.google.com',
@@ -103,20 +105,42 @@ function initials(name: string) {
     .join('')
     .toUpperCase();
 }
-// Use a logo supplied in the message, without sending the address to a directory.
-function senderLogo(sender: string, html: string) {
-  const name = sender.toLowerCase();
-  for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
-    const alt = tag
-      .match(/\salt\s*=\s*["']([^"']+)["']/i)?.[1]
-      .toLowerCase()
-      .replace(/\s+logo$/, '')
-      .trim();
-    if (!alt || alt.length < 3 || !name.includes(alt)) continue;
-    const src = tag.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1];
-    if (src && /^(https?:\/\/|data:image\/|cid:)/i.test(src)) return src.replace(/&amp;/g, '&');
-  }
-  return '';
+// Use the sender's domain, never artwork or tracking URLs from the message.
+const brandIcons = [
+  {
+    domains: ['x.com', 'twitter.com'],
+    icon: 'https://abs.twimg.com/responsive-web/client-web/icon-ios.77d25eba.png',
+  },
+  { domains: ['ollama.com'], icon: 'https://ollama.com/public/apple-touch-icon.png' },
+  {
+    domains: ['mazda.com.au'],
+    icon: 'https://www.mazda.com.au/assets/static/apple-touch-icon.png',
+  },
+];
+const sharedDomains = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'icloud.com',
+  'me.com',
+  'mac.com',
+  'live.com',
+  'outlook.com',
+  'hotmail.com',
+  'yahoo.com',
+  'protonmail.com',
+  'proton.me',
+  'pm.me',
+  'aol.com',
+  'fastmail.com',
+]);
+function senderLogo(address: string) {
+  const domain = address.split('@')[1];
+  if (!domain || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain) || sharedDomains.has(domain))
+    return '';
+  const brand = brandIcons.find((b) =>
+    b.domains.some((d) => domain === d || domain.endsWith('.' + d)),
+  );
+  return brand?.icon ?? 'https://www.google.com/s2/favicons?sz=128&domain=' + domain;
 }
 const sources: Sources = {
   mailbox: ([account, page, query, sender, showDone, locale, zone, now], _, storage) =>
@@ -127,7 +151,11 @@ const sources: Sources = {
         hasMail: false,
         needsDownload: selected.length > 0 && selected.every((a) => a.paused),
         hiddenDone: false,
-        accounts: list.map(({ email, slot }) => ({ email, slot })),
+        accounts: list.map(({ email, slot, contactPhotos }) => ({
+          email,
+          slot,
+          contactPhotos: !!contactPhotos,
+        })),
         threadRows: '[]',
         senders: [],
         total: 0,
@@ -267,6 +295,21 @@ const sources: Sources = {
       }
       return result;
     }),
+  portraits: async ([id, senders, slots], store, storage) => {
+    const empty = { thread: id, data: '' };
+    if (!id || !senders || !slots.length) return empty;
+    const sessions = batchSessions(store, slots);
+    return use(storage, async (db) => {
+      const account = (await accounts(db)).find(
+        (a) => a.contactPhotos && slots.includes(a.slot) && id.startsWith(a.email + ':'),
+      );
+      if (!account) return empty;
+      const photos = await contactPortraits(account.slot, sessions, senders.split('\n')).catch(
+        () => ({}),
+      );
+      return { thread: id, data: JSON.stringify(photos) };
+    });
+  },
   inlineImages: async ([id, messageId, slots], store, storage) => {
     if (!id) return { thread: '', data: '' };
     const sessions = batchSessions(store, slots);
@@ -307,11 +350,13 @@ const sources: Sources = {
         done: Boolean(row[2]),
         messages: messages.map((m) => {
           const when = date(m.sent, locale, zone, true);
+          const address = (m.from || m.reply[0] || '').trim().toLowerCase();
           return {
             id: m.id,
             sender: m.sender,
             name: nameOf(m.sender),
-            logo: senderLogo(nameOf(m.sender), m.html ?? ''),
+            address,
+            logo: senderLogo(address),
             initials: initials(nameOf(m.sender)),
             contacts: JSON.stringify(
               m.addresses ?? [
@@ -372,8 +417,9 @@ const sources: Sources = {
       };
       const list = await accounts(db);
       switch (op) {
+        case 'photos':
         case 'connect':
-          await connect(db, store, list, now);
+          await connect(db, store, list, now, op === 'photos' ? id : '');
           break;
         case 'Disconnect': {
           const a = list.find((a) => a.email === id);

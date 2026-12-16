@@ -4,6 +4,7 @@ use showNotification, requestNotificationPermission, NotificationStatus, setAppB
 shape Account
   email: string
   slot: number
+  contactPhotos: bool
 shape Sender
   email: string
   name: string
@@ -38,6 +39,7 @@ shape Letter
   sender: string
   name: string
   initials: string
+  address: string
   logo: string
   contacts: string
   account: string
@@ -86,6 +88,7 @@ component Miwa
   state selected = ""
   state sender = ""
   state messageId = ""
+  state subjectHidden = false
   state folded: string [] = []
   state addresses = ""
   state closing = false
@@ -112,6 +115,7 @@ component Miwa
   state syncStatus = ""
   resource boxData = mailbox(account, page, query, sender, showDone, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
   resource detail = conversation(selected, messageId, clock.formatLocale, clock.timeZone) as shape Detail else empty()
+  resource portraits = portraits((remoteImages and selected == detail.thread ? selected : ""), detail.messages.map(m => m.address).join("\n"), boxData.accounts.filter(a => a.contactPhotos).map(a => a.slot)) as shape InlineImages else empty()
   resource inlineData = inlineImages((detail.needsInline and detail.thread == selected ? selected : ""), messageId, boxData.accounts.map(a => a.slot)) as shape InlineImages else empty()
   mutation changed as shape ResultInfo queue refreshes boxData, detail then finish
   mutation permission as shape NotificationStatus
@@ -174,6 +178,7 @@ component Miwa
   action openThread(id: string, unread: bool, mid: string)
     messageId = mid
     selected = id
+    subjectHidden = false
     folded = []
     addresses = ""
     confirm = ""
@@ -224,6 +229,9 @@ component Miwa
       openThread(id, op == "openUnread", "")
     else
       changeItem(op, id, "")
+  action subjectVisibility(id: string, entry: IntersectionObserverEntry)
+    if selected == id
+      subjectHidden = not entry.isIntersecting
   action collapse(id: string)
     folded = folded.includes(id) ? folded.filter(x => x != id) : folded.concat([id])
   action showAddresses(id: string)
@@ -271,6 +279,8 @@ component Miwa
     else if op == "done" or op == "read" or op == "archive" or op == "pin"
       changeItem((op == "read" and not detail.unread ? "unread" : op), selected, "")
       closing = op == "archive" or op == "done"
+    else if op.startsWith("photos:")
+      changeItem("photos", op.slice(7), "")
     else if op == "connect"
       changeItem("connect", "", "")
     else if op.startsWith("download:")
@@ -321,6 +331,8 @@ component Miwa
         height=1
         gate=reviewing
         detail=(selected != "")
+        readingTitle=(subjectHidden and selected != "" and detail.thread == selected ? detail.subject : "")
+        photoAccounts=boxData.accounts.filter(a => a.contactPhotos).map(a => a.email).join("\n")
         accounts=boxData.accounts.map(a => a.email).join("\n")
         account=account
         blocked=(page == "Blocked")
@@ -381,7 +393,9 @@ component Miwa
               if detail.thread != selected and pending(detail)
                 text "Opening conversation…"
               else
-                text detail.subject font-size=17 font-weight=600
+                text detail.subject font-size=17
+                  font-weight=600
+                  intersect=subjectVisibility(selected)
                 for m in detail.messages key=m.id
                   column border-radius=14
                     overflow="hidden"
@@ -394,8 +408,8 @@ component Miwa
                         height=38
                         initials=m.initials
                         logo=m.logo
-                        mailId=m.id
-                        inlineData=(inlineData.thread == selected and m.logo.startsWith("cid:") ? inlineData.data : "")
+                        address=m.address
+                        portraits=(portraits.thread == selected ? portraits.data : "")
                         remote=remoteImages
                       column flex=1 gap=10 min-width=0
                         miwa-address height=22

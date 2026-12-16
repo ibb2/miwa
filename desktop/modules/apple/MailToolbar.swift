@@ -132,7 +132,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
 
     func install(in window: NSWindow) {
         self.window = window
-        window.titleVisibility = .hidden
+        updateTitle()
         window.toolbarStyle = .unified
         window.titlebarSeparatorStyle = .none
         window.titlebarAppearsTransparent = true
@@ -152,9 +152,17 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         window?.toolbar = nil
     }
 
+    private func updateTitle() {
+        guard let window else { return }
+        let subject = props["readingTitle"] ?? ""
+        window.title = subject.isEmpty ? "Miwa" : subject
+        window.titleVisibility = subject.isEmpty ? .hidden : .visible
+    }
+
     func update(_ next: [String:String]) {
         let old = props
         props = next
+        if old["readingTitle"] != next["readingTitle"] { updateTitle() }
         if let host = settings?.contentView as? NSHostingView<MailSettings> {
             host.rootView = MailSettings(props: props, events: events)
         }

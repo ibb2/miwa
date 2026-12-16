@@ -17,8 +17,8 @@ final class MailModule: ExactModule {
 
 let exactModule: ExactModule.Type = MailModule.self
 
-private func inlineImages(_ props: [String:String]) -> [String:String] {
-    guard let json = props["inlineData"], !json.isEmpty else { return [:] }
+private func imageMap(_ json: String?) -> [String:String] {
+    guard let json, !json.isEmpty else { return [:] }
     return (try? JSONDecoder().decode([String:String].self, from: Data(json.utf8))) ?? [:]
 }
 
@@ -54,12 +54,8 @@ private final class SenderAvatar: ExactNativeInstance {
 
     override func setProps(_ props: [String:String]) {
         initials.stringValue = props["initials"] ?? ""
-        var src = props["logo"] ?? ""
-        if src.hasPrefix("cid:") {
-            src = inlineImages(props)[(props["mailId"] ?? "") + ":" + src.dropFirst(4)] ?? ""
-        }
-        let embedded = src.hasPrefix("data:image/")
-        if !embedded && props["remote"] != "true" { src = "" }
+        let profile = imageMap(props["portraits"])[props["address"] ?? ""]
+        let src = props["remote"] == "true" ? (profile ?? props["logo"] ?? "") : ""
         guard src != current else { return }
         task?.cancel()
         current = src
@@ -70,16 +66,11 @@ private final class SenderAvatar: ExactNativeInstance {
             image.isHidden = false
             return
         }
-        if embedded, let comma = src.firstIndex(of: ","),
-           let data = Data(base64Encoded: String(src[src.index(after: comma)...]), options: .ignoreUnknownCharacters) {
-            image.image = NSImage(data: data)
-            image.isHidden = image.image == nil
-            return
-        }
-        guard let url = URL(string: src), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return }
+        guard let url = URL(string: src), url.scheme == "https" else { return }
         let key = src
         task = Self.session.dataTask(with: url) { [weak self] data, response, _ in
-            guard response?.mimeType?.hasPrefix("image/") == true, let data else { return }
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  response?.mimeType?.hasPrefix("image/") == true, let data else { return }
             DispatchQueue.main.async {
                 guard let self, self.current == key, let icon = NSImage(data: data) else { return }
                 Self.cache.setObject(icon, forKey: key as NSString, cost: data.count)
@@ -165,7 +156,7 @@ private final class MailView: ExactNativeInstance {
         var content = props["content"] ?? ""
         if content.contains("cid:"), let id = props["mailId"] {
             let prefix = id + ":"
-            for (key, data) in inlineImages(props) where key.hasPrefix(prefix) {
+            for (key, data) in imageMap(props["inlineData"]) where key.hasPrefix(prefix) {
                 content = content.replacingOccurrences(of: "cid:" + key.dropFirst(prefix.count), with: data)
             }
         }

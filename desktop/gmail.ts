@@ -21,7 +21,9 @@ const google = 'https://accounts.google.com';
 const token = 'https://oauth2.googleapis.com';
 const clientId = '611007919856-aj6ui4cnma1qojqi0iggbo1g8emg8p66.apps.googleusercontent.com';
 const keys = Array.from({ length: 16 }, (_, i) => 'gmail.session' + i);
-const providers = keys.map((key) =>
+const people = 'https://people.googleapis.com';
+const contactsScope = 'https://www.googleapis.com/auth/contacts.readonly';
+const googleProvider = (key: string, contacts = false) =>
   oauth({
     key,
     clientId,
@@ -32,15 +34,22 @@ const providers = keys.map((key) =>
       token: token + '/token',
       revocation: token + '/revoke',
     },
-    scopes: ['openid', 'email', 'profile', 'https://www.googleapis.com/auth/gmail.modify'],
+    scopes: [
+      'openid',
+      'email',
+      'profile',
+      'https://www.googleapis.com/auth/gmail.modify',
+      ...(contacts ? [contactsScope] : []),
+    ],
     authorizationParams: { access_type: 'offline', prompt: 'select_account consent' },
-    apis: [api],
-  }),
-);
+    apis: [api, people],
+  });
+const providers = keys.map((key) => googleProvider(key));
 
 export type Account = {
   email: string;
   slot: number;
+  contactPhotos?: boolean;
   cursor: string;
   queue: string[];
   retry?: string[];
@@ -62,10 +71,16 @@ export async function saveAccount(db: Database, a: Account) {
     [a.email, JSON.stringify(a)],
   );
 }
-export async function connect(db: Database, store: Store, list: Account[], now: number) {
+export async function connect(
+  db: Database,
+  store: Store,
+  list: Account[],
+  now: number,
+  photoAccount = '',
+) {
   const slot = keys.findIndex((_, i) => !list.some((a) => a.slot === i));
   if (slot < 0) throw Error('All 16 account slots are in use.');
-  const provider = providers[slot];
+  const provider = photoAccount ? googleProvider(keys[slot], true) : providers[slot];
   await provider.session(store);
   const result = await provider.signIn(store);
   if (!result.ok) throw Error(result.error);
@@ -73,10 +88,17 @@ export async function connect(db: Database, store: Store, list: Account[], now: 
     const email = String(provider.claims(store)?.email ?? '').toLowerCase();
     if (!email) throw Error('Google did not return an email address.');
     const old = list.find((a) => a.email === email);
+    if (photoAccount) {
+      if (!old || email !== photoAccount)
+        throw Error('Choose ' + photoAccount + ' to enable contact photos.');
+      if (!(await provider.session(store)).scopes.includes(contactsScope))
+        throw Error('Google Contacts access was not granted.');
+      await searchPeople(slot, store, '');
+    }
     await saveAccount(
       db,
       old
-        ? { ...old, slot }
+        ? { ...old, slot, contactPhotos: Boolean(photoAccount) }
         : { email, slot, cursor: '', queue: [], initial: true, paused: true, since: now },
     );
     if (old) store.forget(keys[old.slot]);
@@ -85,6 +107,38 @@ export async function connect(db: Database, store: Store, list: Account[], now: 
     throw error;
   }
 }
+type Contact = {
+  emailAddresses?: { value?: string }[];
+  photos?: { url?: string; default?: boolean; metadata?: { primary?: boolean } }[];
+};
+async function searchPeople(slot: number, store: OAuthStore, address: string) {
+  const response = await providers[slot].fetch(
+    store,
+    people +
+      '/v1/people:searchContacts?readMask=emailAddresses,photos&query=' +
+      encodeURIComponent(address),
+  );
+  if (!response.ok)
+    throw Error('Google Contacts is unavailable. Check that the People API is enabled.');
+  return ((await response.json()) as { results?: { person?: Contact }[] }).results ?? [];
+}
+
+export async function contactPortraits(slot: number, store: OAuthStore, addresses: string[]) {
+  const photos: Record<string, string> = {};
+  // Google requires an empty search to refresh the contacts index first.
+  await searchPeople(slot, store, '');
+  await mapWithConcurrency([...new Set(addresses.filter(Boolean))], 2, async (address) => {
+    const results = await searchPeople(slot, store, address);
+    const match = results.find(({ person }) =>
+      person?.emailAddresses?.some((e) => e.value?.toLowerCase() === address),
+    )?.person;
+    const images = match?.photos?.filter((p) => !p.default && p.url?.startsWith('https://'));
+    const photo = images?.find((p) => p.metadata?.primary) ?? images?.[0];
+    if (photo?.url) photos[address] = photo.url;
+  });
+  return photos;
+}
+
 export async function disconnect(db: Database, store: Store, a: Account) {
   await providers[a.slot].signOut(store);
   await db.transaction([
