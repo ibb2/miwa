@@ -30,6 +30,7 @@ struct MailSettings: View {
                 case 0: offline
                 case 1:
                     Section("Inbox appearance") {
+                        toggle("remoteImages","photo","Load remote images","Show sender logos and images when you open mail. Senders may be able to tell when you open a message.")
                         toggle("previews","text.alignleft","Show message previews","Include a short excerpt below each email’s subject.")
                     }
                 case 2: notifications

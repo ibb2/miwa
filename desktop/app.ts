@@ -6,6 +6,7 @@ import {
   disconnect,
   download,
   fileBytes,
+  loadInlineImages,
   pendingEmails,
   removeThread,
   saveAccount,
@@ -47,35 +48,36 @@ export const grants = [
   'device.notifications noticePurpose',
 ].join('\n');
 
-// Exact opens one handle per operation. Serialize the callers so the same file is never opened twice.
-let tail: Promise<unknown> = Promise.resolve();
-function use<T>(storage: Storage, work: (db: Database) => Promise<T>) {
-  // An async continuation retains the calling Exact request even if a mailbox
-  // read ahead of it was cancelled while waiting for SQLite.
-  const previous = tail;
-  const result = (async () => {
-    await previous;
-    const db = await storage.sqlite.open(path);
-    try {
-      await db.transaction([
-        {
-          sql: 'CREATE TABLE IF NOT EXISTS files(thread TEXT,id TEXT,data BLOB,PRIMARY KEY(thread,id))',
-        },
-        { sql: 'CREATE TABLE IF NOT EXISTS accounts(email TEXT PRIMARY KEY,state TEXT NOT NULL)' },
-        {
-          sql: 'CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,email TEXT,received INTEGER,summary TEXT,fields TEXT,letters TEXT,pinned INTEGER DEFAULT 0,done INTEGER DEFAULT 0)',
-        },
-        {
-          sql: 'CREATE TABLE IF NOT EXISTS decisions(email TEXT PRIMARY KEY,status TEXT NOT NULL)',
-        },
-      ]);
-      return await work(db);
-    } finally {
-      await db.close();
-    }
-  })();
-  tail = result.catch(() => {});
-  return result;
+// Exact serializes SQLite statements. Share the handle so reading a cached
+// conversation never waits behind a batch of network requests.
+let database: Promise<Database> | undefined;
+async function openDatabase(storage: Storage) {
+  const db = await storage.sqlite.open(path);
+  try {
+    await db.transaction([
+      {
+        sql: 'CREATE TABLE IF NOT EXISTS files(thread TEXT,id TEXT,data BLOB,PRIMARY KEY(thread,id))',
+      },
+      { sql: 'CREATE TABLE IF NOT EXISTS accounts(email TEXT PRIMARY KEY,state TEXT NOT NULL)' },
+      {
+        sql: 'CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,email TEXT,received INTEGER,summary TEXT,fields TEXT,letters TEXT,pinned INTEGER DEFAULT 0,done INTEGER DEFAULT 0)',
+      },
+      {
+        sql: 'CREATE TABLE IF NOT EXISTS decisions(email TEXT PRIMARY KEY,status TEXT NOT NULL)',
+      },
+    ]);
+    return db;
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+}
+async function use<T>(storage: Storage, work: (db: Database) => Promise<T>) {
+  database ??= openDatabase(storage).catch((error) => {
+    database = undefined;
+    throw error;
+  });
+  return work(await database);
 }
 function date(ms: number, locale: string, timeZone: string, full = false) {
   return new Intl.DateTimeFormat(locale, {
@@ -100,6 +102,21 @@ function initials(name: string) {
     .map((word) => word[0])
     .join('')
     .toUpperCase();
+}
+// Use a logo supplied in the message, without sending the address to a directory.
+function senderLogo(sender: string, html: string) {
+  const name = sender.toLowerCase();
+  for (const [tag] of html.matchAll(/<img\b[^>]*>/gi)) {
+    const alt = tag
+      .match(/\salt\s*=\s*["']([^"']+)["']/i)?.[1]
+      .toLowerCase()
+      .replace(/\s+logo$/, '')
+      .trim();
+    if (!alt || alt.length < 3 || !name.includes(alt)) continue;
+    const src = tag.match(/\ssrc\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (src && /^(https?:\/\/|data:image\/|cid:)/i.test(src)) return src.replace(/&amp;/g, '&');
+  }
+  return '';
 }
 const sources: Sources = {
   mailbox: ([account, page, query, sender, showDone, locale, zone, now], _, storage) =>
@@ -250,56 +267,84 @@ const sources: Sources = {
       }
       return result;
     }),
-  conversation: ([id, messageId, locale, zone], _, storage) =>
-    use(storage, async (db) => {
-      const row = (await db.query('SELECT summary,pinned,done FROM threads WHERE id=?', [id]))
-        .rows[0];
-      if (!row) return { subject: '', messages: [], unread: false, pinned: false, done: false };
+  inlineImages: async ([id, messageId, slots], store, storage) => {
+    if (!id) return { thread: '', data: '' };
+    const sessions = batchSessions(store, slots);
+    return use(storage, async (db) => {
+      const account = (await accounts(db)).find((a) => id.startsWith(a.email + ':'));
+      if (!account) return { thread: '', data: '' };
+      const messages = (await letters(db, id)).filter((m) => !messageId || m.id === messageId);
+      const images = await loadInlineImages(client(account, sessions), messages);
+      return { thread: id, data: JSON.stringify(images) };
+    });
+  },
+  conversation: async ([id, messageId, locale, zone], _, storage) => {
+    const empty = {
+      thread: id,
+      needsInline: false,
+      subject: '',
+      messages: [],
+      unread: false,
+      pinned: false,
+      done: false,
+    };
+    if (!id) return empty;
+    return use(storage, async (db) => {
+      const row = (
+        await db.query('SELECT summary,pinned,done,letters FROM threads WHERE id=?', [id])
+      ).rows[0];
+      if (!row) return empty;
+      const summary: CachedThread = JSON.parse(String(row[0]));
+      const messages = (JSON.parse(String(row[3])) as Letter[]).filter(
+        (m) => !messageId || m.id === messageId,
+      );
       return {
-        subject: JSON.parse(String(row[0])).subject,
-        unread: JSON.parse(String(row[0])).unread,
+        thread: id,
+        needsInline: messages.some((m) => /cid:/i.test(m.html)),
+        subject: summary.subject,
+        unread: summary.unread,
         pinned: Boolean(row[1]),
         done: Boolean(row[2]),
-        messages: (await letters(db, id))
-          .filter((m) => !messageId || m.id === messageId)
-          .map((m) => {
-            const when = date(m.sent, locale, zone, true);
-            return {
-              id: m.id,
-              sender: m.sender,
-              name: nameOf(m.sender),
-              initials: initials(nameOf(m.sender)),
-              contacts: JSON.stringify(
-                m.addresses ?? [
-                  {
-                    kind: 'from',
-                    name: nameOf(m.sender),
-                    address: m.from || m.reply[0],
-                    rawValue: m.sender,
-                  },
-                  { kind: 'to', rawValue: m.recipients, address: m.recipients },
-                ],
-              ),
-              account: JSON.parse(String(row[0])).accountId,
-              details: [
-                ...(m.addresses ?? [])
-                  .filter((a) => ['cc', 'bcc', 'replyTo'].includes(a.kind))
-                  .map((a) => (a.kind === 'replyTo' ? 'reply-to' : a.kind) + '    ' + a.rawValue),
-                'date    ' + when,
-              ].join('\n'),
-              recipients: m.recipients,
-              date: when,
-              body: m.body,
-              html: m.html ?? '',
-              reply: m.reply,
-              all: m.all,
-              quote:
-                '\n\nOn ' + when + ', ' + m.sender + ' wrote:\n> ' + m.body.replace(/\n/g, '\n> '),
-              files: m.files.map(({ id, name }) => ({ id, name })),
-            };
-          }),
+        messages: messages.map((m) => {
+          const when = date(m.sent, locale, zone, true);
+          return {
+            id: m.id,
+            sender: m.sender,
+            name: nameOf(m.sender),
+            logo: senderLogo(nameOf(m.sender), m.html ?? ''),
+            initials: initials(nameOf(m.sender)),
+            contacts: JSON.stringify(
+              m.addresses ?? [
+                {
+                  kind: 'from',
+                  name: nameOf(m.sender),
+                  address: m.from || m.reply[0],
+                  rawValue: m.sender,
+                },
+                { kind: 'to', rawValue: m.recipients, address: m.recipients },
+              ],
+            ),
+            account: summary.accountId,
+            details: [
+              ...(m.addresses ?? [])
+                .filter((a) => ['cc', 'bcc', 'replyTo'].includes(a.kind))
+                .map((a) => (a.kind === 'replyTo' ? 'reply-to' : a.kind) + '    ' + a.rawValue),
+              'date    ' + when,
+            ].join('\n'),
+            recipients: m.recipients,
+            date: when,
+            body: m.body,
+            html: m.html ?? '',
+            reply: m.reply,
+            all: m.all,
+            quote:
+              '\n\nOn ' + when + ', ' + m.sender + ' wrote:\n> ' + m.body.replace(/\n/g, '\n> '),
+            files: m.files.map(({ id, name }) => ({ id, name })),
+          };
+        }),
       };
-    }),
+    });
+  },
   update: ([op, id, value, now, muted, slots, autoAttachments], store, storage) => {
     const sessions = [
       'sync',

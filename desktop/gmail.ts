@@ -222,6 +222,7 @@ async function letter(
   autoAttachments: boolean,
 ) {
   const inline = new Map<string, string>();
+  const inlineParts: { cid: string; mime: string; attachment: string }[] = [];
   const headers = m.payload?.headers ?? [];
   const addresses = parseAddresses(m.id, headers);
   const recipients = (...kinds: string[]) =>
@@ -255,6 +256,9 @@ async function letter(
           'data:' + part.mimeType + ';base64,' + data.replace(/-/g, '+').replace(/_/g, '/'),
         );
       }
+      if (!data && cid && file.attachment && part.mimeType?.startsWith('image/')) {
+        inlineParts.push({ cid, mime: part.mimeType, attachment: file.attachment });
+      }
       if (cache && data) {
         await db.execute('INSERT OR REPLACE INTO files(thread,id,data) VALUES(?,?,?)', [
           thread,
@@ -282,11 +286,42 @@ async function letter(
     body: plain.join('\n').trim() || stripHtml(html.join('\n')) || stripHtml(m.snippet ?? ''),
     sent: Number(m.internalDate),
     files,
+    inlineParts,
     reply,
     all: [...new Set([...reply, ...recipients('to', 'cc')])],
   };
 }
 export type Letter = Awaited<ReturnType<typeof letter>>;
+// Resolve only images referenced by an opened message. Older cached messages
+// have no content-ID mapping, so recover it from Gmail when necessary.
+export async function loadInlineImages(request: Request, messages: Letter[]) {
+  const images: Record<string, string> = {};
+  for (const m of messages) {
+    if (!/cid:/i.test(m.html)) continue;
+    let parts = m.inlineParts;
+    if (!parts) {
+      const original = await request<Message>('/messages/' + m.id + '?format=full').catch(
+        () => null,
+      );
+      if (!original) continue;
+      parts = collectLeafParts(original.payload).flatMap(({ part }) => {
+        const cid = contentId(part),
+          attachment = part.body?.attachmentId;
+        return cid && attachment ? [{ cid, mime: part.mimeType ?? '', attachment }] : [];
+      });
+    }
+    await mapWithConcurrency(parts, 2, async ({ cid, mime, attachment }) => {
+      if (!/^image\/[a-z0-9.+-]+$/i.test(mime) || !m.html.includes('cid:' + cid)) return;
+      const result = await request<{ data: string }>(
+        '/messages/' + m.id + '/attachments/' + attachment,
+      ).catch(() => null);
+      if (result?.data)
+        images[m.id + ':' + cid] =
+          'data:' + mime + ';base64,' + result.data.replace(/-/g, '+').replace(/_/g, '/');
+    });
+  }
+  return images;
+}
 export async function download(
   db: Database,
   a: Account,

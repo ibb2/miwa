@@ -38,6 +38,7 @@ shape Letter
   sender: string
   name: string
   initials: string
+  logo: string
   contacts: string
   account: string
   details: string
@@ -49,7 +50,12 @@ shape Letter
   all: string[]
   quote: string
   files: FileItem[]
+shape InlineImages
+  thread: string
+  data: string
 shape Detail
+  thread: string
+  needsInline: bool
   unread: bool
   pinned: bool
   done: bool
@@ -86,7 +92,7 @@ component Miwa
   state mailQuery = ""
   state mailPage = "Inbox"
   state showDone = false
-  state remote = ""
+  state remoteImages = true persist
   state previews = true persist
   state autoAttachments = false persist
   state notify = false persist
@@ -106,6 +112,7 @@ component Miwa
   state syncStatus = ""
   resource boxData = mailbox(account, page, query, sender, showDone, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
   resource detail = conversation(selected, messageId, clock.formatLocale, clock.timeZone) as shape Detail else empty()
+  resource inlineData = inlineImages((detail.needsInline and detail.thread == selected ? selected : ""), messageId, boxData.accounts.map(a => a.slot)) as shape InlineImages else empty()
   mutation changed as shape ResultInfo queue refreshes boxData, detail then finish
   mutation permission as shape NotificationStatus
   mutation composed as shape ComposeResult
@@ -164,12 +171,9 @@ component Miwa
       send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action toggleDone
     showDone = not showDone
-  action images(id: string)
-    remote = id
   action openThread(id: string, unread: bool, mid: string)
     messageId = mid
     selected = id
-    remote = ""
     folded = []
     addresses = ""
     confirm = ""
@@ -278,6 +282,7 @@ component Miwa
       changeItem("Clear cache", "", "")
       choose("")
       previews = true
+      remoteImages = true
       autoAttachments = false
       notify = false
       badge = true
@@ -290,6 +295,8 @@ component Miwa
       clearAppBadge()
     else if op == "autoAttachments"
       autoAttachments = not autoAttachments
+    else if op == "remoteImages"
+      remoteImages = not remoteImages
     else if op == "previews"
       previews = not previews
     else if op == "notify"
@@ -326,6 +333,7 @@ component Miwa
         done=detail.done
         busy=busy
         previews=previews
+        remoteImages=remoteImages
         autoAttachments=autoAttachments
         notify=notify
         badge=badge
@@ -362,7 +370,7 @@ component Miwa
             button="Try Again"
             press=sync
       else if selected != ""
-        scroll flex=1 min-height=0
+        scroll flex=1 min-height=0 testId="conversation"
           column width="100%" align-items="center"
             column max-width=1080
               width="100%"
@@ -370,15 +378,10 @@ component Miwa
               box-sizing="border-box"
               padding="20px 24px 32px"
               gap=16
-              if pending(detail)
+              if detail.thread != selected and pending(detail)
                 text "Opening conversation…"
               else
                 text detail.subject font-size=17 font-weight=600
-                for m in detail.messages key=m.id
-                  for f in m.files key=f.id
-                    button press=changeItem("file", selected, f.id) disabled=busy
-                      image "symbol:download"
-                      text f.name
                 for m in detail.messages key=m.id
                   column border-radius=14
                     overflow="hidden"
@@ -387,13 +390,13 @@ component Miwa
                     border-color="-exact-separator"
                     background-color="Canvas"
                     row padding=18 gap=12 align-items="flex-start"
-                      column width=38
+                      miwa-avatar width=38
                         height=38
-                        border-radius=19
-                        background-color="#F5E4DE"
-                        align-items="center"
-                        justify-content="center"
-                        text m.initials color="#8C5147" font-weight=600 font-size=13
+                        initials=m.initials
+                        logo=m.logo
+                        mailId=m.id
+                        inlineData=(inlineData.thread == selected and m.logo.startsWith("cid:") ? inlineData.data : "")
+                        remote=remoteImages
                       column flex=1 gap=10 min-width=0
                         miwa-address height=22
                           width="100%"
@@ -405,17 +408,25 @@ component Miwa
                         if addresses == m.id
                           text `from    ${m.sender}\nto        ${m.recipients}\n${m.details}` font-size=11
                       text m.date font-size=11 opacity=0.65
-                      if detail.messages.length > 1
-                        button press=collapse(m.id) buttonStyle="plain" aria-label="Toggle message"
-                          text (folded.includes(m.id) ? "⌄" : "⌃")
+                      if folded.includes(m.id)
+                        button press=collapse(m.id) buttonStyle="plain" aria-label="Expand message"
+                          text "⌄"
+                      else
+                        button press=collapse(m.id)
+                          buttonStyle="plain"
+                          aria-label="Collapse message"
+                          text "⌃"
                     if not folded.includes(m.id)
+                      for f in m.files key=f.id
+                        button press=changeItem("file", selected, f.id) disabled=busy
+                          image "symbol:download"
+                          text f.name
                       column padding=14 background-color="#ffffff"
                         if m.html != ""
-                          if remote != m.id and m.html.includes("<img")
-                            button press=images(m.id) buttonStyle="plain"
-                              text "Load remote images"
                           miwa-message content=m.html
-                            remote=(remote == m.id)
+                            remote=remoteImages
+                            mailId=m.id
+                            inlineData=(inlineData.thread == selected ? inlineData.data : "")
                             width="100%"
                             min-height=30
                         else
