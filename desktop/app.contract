@@ -170,6 +170,7 @@ component Miwa
     navigateTo("Inbox")
   action searchFor(q: string)
     query = q
+    sender = ""
   action changeItem(op: string, id: string, value: string)
     if not busy
       send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
@@ -521,7 +522,7 @@ component Miwa
                 height=330
                 symbol="magnifyingglass"
                 heading="No matches"
-                caption="Try a different name or a few words from the subject line."
+                caption="Try a sender, a quoted phrase, or a filter like has:attachment."
                 button="Clear search"
                 press=searchFor("")
             else if page == "Pinned"

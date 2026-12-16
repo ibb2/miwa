@@ -1,80 +1,129 @@
 import type { MailThreadSummary } from './types';
 
-type Field = 'subject' | 'sender' | 'body' | 'attachment';
-type Term = { field?: Field; text: string; exact: boolean };
-const normalize = (text: string) =>
-  text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
+type Fields = NonNullable<MailThreadSummary['searchFields']>;
+type Field = keyof Fields;
+type Term = { field?: Field; text: string; fuzzy: boolean; exclude: boolean };
+type SearchEntry = { fields: Fields; words: string[]; bodyText: string };
+type Match = { score: number; preview?: string };
 
-function parseQuery(query: string): Term[] {
-  const terms: Term[] = [];
-  const pattern = /(?:(subject|sender|attachment|body):\s*)?(?:"([^"]*)"|([^\s"]+))/gi;
-  for (const match of query.matchAll(pattern)) {
-    const text = normalize(match[2] ?? match[3] ?? '');
-    if (text)
-      terms.push({
-        field: match[1]?.toLowerCase() as Field | undefined,
-        text,
-        exact: !!match[1] || match[2] !== undefined,
-      });
-  }
-  return terms;
+function normalize(text = '') {
+  return text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, ' ').trim();
 }
 
-// Adjacent transpositions, insertions, deletions and substitutions count as typos.
-function withinDistance(left: string, right: string, limit: number): boolean {
-  if (Math.abs(left.length - right.length) > limit) return false;
-  let previous = Array.from({ length: right.length + 1 }, (_, i) => i);
-  let beforePrevious = previous;
-  for (let i = 1; i <= left.length; i++) {
-    const current = [i];
-    for (let j = 1; j <= right.length; j++) {
-      current[j] = Math.min(
-        current[j - 1] + 1,
-        previous[j] + 1,
-        previous[j - 1] + Number(left[i - 1] !== right[j - 1]),
-      );
-      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
-        current[j] = Math.min(current[j], beforePrevious[j - 2] + 1);
-      }
-    }
-    beforePrevious = previous;
-    previous = current;
+export function indexThread(thread: MailThreadSummary, fields = thread.searchFields): SearchEntry {
+  const subject = normalize(fields?.subject || thread.subject);
+  const sender = normalize(fields?.sender || thread.sender);
+  const attachment = normalize(fields?.attachment ?? '');
+  const bodyText = (fields?.body || thread.preview || thread.snippet || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const body = normalize(bodyText);
+  return {
+    bodyText,
+    fields: { subject, sender, body, attachment },
+    words: [subject, sender, attachment].join(' ').match(/[\p{L}\p{N}]+/gu) ?? [],
+  };
+}
+
+// A single edit or swapped pair in a name, subject or filename. Avoid doing
+// edit-distance work on every word in every message body.
+function near(word: string, term: string) {
+  if (Math.abs(word.length - term.length) > 1) return false;
+  let i = 0;
+  while (i < word.length && word[i] === term[i]) i++;
+  if (word.length !== term.length) {
+    return word.length > term.length
+      ? word.slice(i + 1) === term.slice(i)
+      : word.slice(i) === term.slice(i + 1);
   }
-  return previous[right.length] <= limit;
+  return (
+    word.slice(i + 1) === term.slice(i + 1) ||
+    (word[i] === term[i + 1] && word[i + 1] === term[i] && word.slice(i + 2) === term.slice(i + 2))
+  );
+}
+
+const flags = new Map<string, (thread: MailThreadSummary) => boolean>([
+  ['is:read', (t) => !t.unread],
+  ['is:unread', (t) => t.unread],
+  ['is:pinned', (t) => t.pinned],
+  ['has:attachment', (t) => t.hasAttachments],
+]);
+
+function parseQuery(query: string) {
+  const terms: Term[] = [];
+  const filters: ((thread: MailThreadSummary) => boolean)[] = [];
+  const pattern =
+    /(-?)(?:(subject|sender|from|attachment|filename|body):\s*)?(?:"([^"]*)"?|([^\s"]+))/gi;
+  for (const match of query.matchAll(pattern)) {
+    const text = normalize(match[3] ?? match[4] ?? '');
+    if (!text) continue;
+    const exclude = match[1] === '-';
+    const prefix = match[2]?.toLowerCase();
+    const field = (prefix === 'from' ? 'sender' : prefix === 'filename' ? 'attachment' : prefix) as
+      Field | undefined;
+    const literal = match[3] !== undefined || !!field;
+    const flag = !literal && flags.get(text);
+    if (flag) {
+      filters.push(exclude ? (t) => !flag(t) : flag);
+    } else {
+      terms.push({ text, field, exclude, fuzzy: !literal && !exclude && text.length >= 4 });
+    }
+  }
+  return { terms, filters };
+}
+
+const weights: [Field, number][] = [
+  ['sender', 8],
+  ['subject', 7],
+  ['attachment', 5],
+  ['body', 3],
+];
+
+export function compileSearch(query: string) {
+  const { terms, filters } = parseQuery(query);
+  return {
+    needsText: terms.length > 0,
+    matches(thread: MailThreadSummary, entry?: SearchEntry): Match | undefined {
+      if (!filters.every((filter) => filter(thread))) return;
+      let score = 0;
+      let preview: string | undefined;
+      for (const term of terms) {
+        if (!entry) return;
+        let points = 0;
+        for (const [field, weight] of weights) {
+          if (term.field && term.field !== field) continue;
+          const value = entry.fields[field];
+          const at = value.indexOf(term.text);
+          if (at < 0) continue;
+          if (!term.exclude && !preview && field === 'body') {
+            const start = Math.max(0, at - 36);
+            preview = (start ? '…' : '') + entry.bodyText.slice(start, start + 180);
+          }
+          if (!term.exclude && !preview && field === 'attachment') {
+            preview = entry.fields.attachment;
+          }
+          points = weight + (at === 0 ? 1 : 0);
+          break;
+        }
+        if (!points && term.fuzzy && entry.words.some((word) => near(word, term.text))) points = 1;
+        if (term.exclude ? points > 0 : !points) return;
+        score += points;
+      }
+      return { score, preview };
+    },
+  };
 }
 
 export function createMailSearch(threads: readonly MailThreadSummary[]) {
-  const index = new Map(
-    threads.map((thread) => {
-      const source = thread.searchFields ?? {
-        subject: thread.subject,
-        sender: thread.sender,
-        body: thread.preview,
-        attachment: '',
-      };
-      const fields = Object.fromEntries(
-        Object.entries(source).map(([key, value]) => [key, normalize(value)]),
-      ) as Record<Field, string>;
-      const all = Object.values(fields).join(' ');
-      return [
-        thread,
-        { fields, all, words: [...new Set(all.match(/[\p{L}\p{N}]+/gu) ?? [])] },
-      ] as const;
-    }),
-  );
+  const index = new Map(threads.map((thread) => [thread, indexThread(thread)]));
   return (query: string, candidates: readonly MailThreadSummary[]) => {
-    const terms = parseQuery(query);
-    if (!terms.length) return [...candidates];
-    return candidates.filter((thread) => {
-      const entry = index.get(thread);
-      if (!entry) return false;
-      return terms.every((term) => {
-        const text = term.field ? entry.fields[term.field] : entry.all;
-        if (text.includes(term.text)) return true;
-        if (term.exact || term.text.length < 4) return false;
-        const limit = term.text.length >= 8 ? 2 : 1;
-        return entry.words.some((word) => withinDistance(term.text, word, limit));
-      });
-    });
+    const search = compileSearch(query);
+    return candidates
+      .flatMap((thread) => {
+        const match = search.matches(thread, index.get(thread));
+        return match ? [{ thread, score: match.score }] : [];
+      })
+      .sort((a, b) => b.score - a.score)
+      .map((hit) => hit.thread);
   };
 }

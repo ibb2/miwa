@@ -11,12 +11,13 @@ import {
   pendingEmails,
   removeThread,
   saveAccount,
+  searchIndex,
   batchSessions,
   sync,
   type CachedThread,
   type Letter,
 } from './gmail';
-import { createMailSearch } from './mail/search';
+import { compileSearch, indexThread } from './mail/search';
 import { messageFor } from './mail/async';
 
 export const appId = 'com.ib.miwa';
@@ -64,6 +65,7 @@ async function openDatabase(storage: Storage) {
       {
         sql: 'CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,email TEXT,received INTEGER,summary TEXT,fields TEXT,letters TEXT,pinned INTEGER DEFAULT 0,done INTEGER DEFAULT 0)',
       },
+      { sql: 'CREATE INDEX IF NOT EXISTS thread_order ON threads(received DESC,id)' },
       {
         sql: 'CREATE TABLE IF NOT EXISTS decisions(email TEXT PRIMARY KEY,status TEXT NOT NULL)',
       },
@@ -173,7 +175,9 @@ const sources: Sources = {
       );
       const people = new Map<string, (typeof result.senders)[number]>();
       const reviewing = page === 'Gatekeeper' || page === 'Blocked';
+      const search = compileSearch(query);
       const rows: CachedThread[] = [];
+      const scores = new Map<string, number>();
       const own = new Set(list.map((a) => a.email));
       const since = new Map(list.map((a) => [a.email, a.since]));
       const day = new Intl.DateTimeFormat(locale, {
@@ -203,15 +207,34 @@ const sources: Sources = {
       for (;;) {
         const batch = (
           await db.query(
-            `SELECT summary,pinned,done,${query && !reviewing ? 'fields' : 'NULL'} FROM threads ORDER BY received DESC,id LIMIT 40 OFFSET ?`,
+            'SELECT summary,pinned,done FROM threads ORDER BY received DESC,id LIMIT 40 OFFSET ?',
             [BigInt(offset)],
           )
         ).rows;
-        for (const [summary, pinned, done, fields] of batch) {
+        const threads = batch.map(([summary, pinned, done]) => {
           const t: CachedThread = JSON.parse(String(summary));
           t.pinned = Boolean(pinned);
           t.done = Boolean(done);
-          if (fields) t.searchFields = JSON.parse(String(fields));
+          return t;
+        });
+        if (search.needsText) {
+          const missing = threads.filter(
+            (t) => (reviewing || !account || t.accountId === account) && !searchIndex.has(t.id),
+          );
+          if (missing.length) {
+            const fields = await db.query(
+              `SELECT id,fields FROM threads WHERE id IN (${missing.map(() => '?').join(',')})`,
+              missing.map((t) => t.id),
+            );
+            const byId = new Map(fields.rows.map(([id, text]) => [String(id), String(text)]));
+            for (const t of missing) {
+              const raw = byId.get(t.id);
+              if (raw) searchIndex.set(t.id, indexThread(t, JSON.parse(raw)));
+            }
+          }
+        }
+        for (const t of threads) {
+          const match = search.matches(t, searchIndex.get(t.id));
           for (const email of t.from) {
             const status = decisions.get(email);
             if (own.has(email) || status === 'approved') continue;
@@ -228,7 +251,7 @@ const sources: Sources = {
               continue;
             people.set(email, person);
             person.count += t.senders?.filter((a) => a === email).length ?? 1;
-            if (reviewing && sender === email) {
+            if (reviewing && match && sender === email) {
               for (const m of await letters(db, t.id)) {
                 if ((m.from ?? m.reply[0]) !== email) continue;
                 person.reviews.push({
@@ -242,21 +265,22 @@ const sources: Sources = {
               }
             }
           }
-          if (reviewing) {
+          if (!reviewing) {
             if (
-              !query ||
-              [t.sender, t.subject, t.snippet, ...t.from]
-                .join(' ')
-                .toLowerCase()
-                .includes(query.trim().toLowerCase())
+              (account && account !== t.accountId) ||
+              t.from.some((f) => decisions.get(f) === 'blocked')
             )
-              rows.push(t);
-          } else if (
-            (!account || account === t.accountId) &&
-            !t.from.some((f) => decisions.get(f) === 'blocked')
-          ) {
-            if (showDone || !t.done) rows.push(t);
-            else result.hiddenDone = true;
+              continue;
+            if (!showDone && t.done) {
+              result.hiddenDone = true;
+              continue;
+            }
+            result.hasMail = true;
+          }
+          if (match) {
+            if (match.preview) t.preview = match.preview;
+            rows.push(t);
+            if (query) scores.set(t.id, match.score);
           }
         }
         if (batch.length < 40) break;
@@ -271,12 +295,12 @@ const sources: Sources = {
           (s) => visible.has(s.email) && s.blocked === (page === 'Blocked'),
         );
       } else {
-        result.hasMail = rows.length > 0;
-        const matches = query ? (createMailSearch(rows)(query, rows) as CachedThread[]) : rows;
-        const pins = matches.filter((t) => t.pinned);
-        result.inbox = matches.length;
+        // The SQL order breaks ties by recency.
+        if (query) rows.sort((a, b) => scores.get(b.id)! - scores.get(a.id)!);
+        const pins = rows.filter((t) => t.pinned);
+        result.inbox = rows.length;
         result.pins = pins.length;
-        const displayed = page === 'Pinned' ? pins : matches;
+        const displayed = page === 'Pinned' ? pins : rows;
         result.total = displayed.length;
         result.threadRows = JSON.stringify(
           displayed.map((t) => ({
@@ -428,6 +452,7 @@ const sources: Sources = {
           break;
         }
         case 'Clear cache':
+          searchIndex.clear();
           await db.transaction([
             { sql: 'DELETE FROM files' },
             { sql: 'DELETE FROM threads' },

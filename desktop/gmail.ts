@@ -14,6 +14,7 @@ import {
 import { collectChangedThreadIds, type GmailHistoryPage } from './mail/history';
 import { mailCategoryForLabels } from './mail/inbox-tabs';
 import { mapWithConcurrency, messageFor } from './mail/async';
+import type { indexThread } from './mail/search';
 import type { MailThreadSummary } from './mail/types';
 
 const api = 'https://gmail.googleapis.com';
@@ -141,6 +142,7 @@ export async function contactPortraits(slot: number, store: OAuthStore, addresse
 
 export async function disconnect(db: Database, store: Store, a: Account) {
   await providers[a.slot].signOut(store);
+  searchIndex.clear();
   await db.transaction([
     {
       sql: 'DELETE FROM files WHERE thread IN (SELECT id FROM threads WHERE email=?)',
@@ -230,6 +232,8 @@ type Message = {
   snippet?: string;
 };
 type FilePart = { id: string; name: string; message: string; attachment?: string; data?: string };
+// Only normalized text is cached. Read, pinned and done flags always come from SQLite.
+export const searchIndex = new Map<string, ReturnType<typeof indexThread>>();
 export type CachedThread = MailThreadSummary & { id: string; from: string[]; senders?: string[] };
 async function partData(request: Request, file: FilePart) {
   if (file.data || !file.attachment) return file.data ?? '';
@@ -262,6 +266,7 @@ export async function fileBytes(db: Database, thread: string, request: Request, 
   return decodePart(await partData(request, file));
 }
 export async function removeThread(db: Database, id: string) {
+  searchIndex.delete(id);
   await db.transaction([
     { sql: 'DELETE FROM files WHERE thread=?', params: [id] },
     { sql: 'DELETE FROM threads WHERE id=?', params: [id] },
@@ -442,6 +447,7 @@ export async function download(
       JSON.stringify(letters),
     ],
   );
+  searchIndex.delete(id);
   const notify =
     summary.unread &&
     summary.receivedAt >= a.since &&

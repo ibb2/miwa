@@ -116,13 +116,14 @@ final class MailToolbar: ExactNativeInstance {
     override func destroy() { controller.close() }
 }
 
-final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegate {
+final class ToolbarController: NSObject, NSToolbarDelegate {
     private let events: ExactNativeEvents
     private weak var window: NSWindow?
     private var settings: NSWindow?
     private var menuItem: NSMenuItem?
     private var props = [String:String]()
     private var search: NSSearchField?
+    private var findMonitor: Any?
     private var accounts: [String] { (props["accounts"] ?? "").split(separator: "\n").map(String.init) }
     private var detail: Bool { props["detail"] == "true" }
     private var gate: Bool { props["gate"] == "true" }
@@ -143,11 +144,24 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
             menu.insertItem(entry, at: min(2, menu.items.count))
             menuItem = entry
         }
+        if findMonitor == nil {
+            findMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, self.window?.isKeyWindow == true,
+                      event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                      event.charactersIgnoringModifiers == "f",
+                      let item = self.window?.toolbar?.items.first(where: { $0 is NSSearchToolbarItem }) as? NSSearchToolbarItem
+                else { return event }
+                item.beginSearchInteraction()
+                item.searchField.selectText(nil)
+                return nil
+            }
+        }
         rebuild()
     }
 
     func close() {
         if let menuItem { menuItem.menu?.removeItem(menuItem) }
+        if let findMonitor { NSEvent.removeMonitor(findMonitor) }
         settings?.close()
         window?.toolbar = nil
     }
@@ -179,7 +193,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
                 updateProgress(bar)
             }
         }
-        if let search, old["account"] != next["account"] || search.currentEditor() == nil {
+        if let search, old["account"] != next["account"] || old["query"] != next["query"] {
             let query = next["query"] ?? ""
             if search.stringValue != query { search.stringValue = query }
         }
@@ -336,8 +350,11 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
             field.identifier = .init(gate ? "gatekeeper-search" : "mail-search")
             field.stringValue = props["query"] ?? ""
             field.placeholderString = item.label
-            field.delegate = self
-            field.sendsSearchStringImmediately = true
+            field.target = self
+            field.action = #selector(searchChanged(_:))
+            field.sendsWholeSearchString = false
+            field.sendsSearchStringImmediately = false
+            field.toolTip = "Search mail (⌘F) · from: · subject: · body: · filename: · is:unread · has:attachment"
             search = field
             return item
         }
@@ -393,8 +410,9 @@ final class ToolbarController: NSObject, NSToolbarDelegate, NSSearchFieldDelegat
         }
         return item
     }
-    func controlTextDidChange(_ obj: Notification) {
-        if let field = obj.object as? NSSearchField { events.change(field.stringValue) }
+    @objc private func searchChanged(_ field: NSSearchField) {
+        guard field === search else { return }
+        events.change(field.stringValue)
     }
     @objc private func toggleDone() { events.message("toggle") }
     @objc private func showGate() { events.message("gate") }

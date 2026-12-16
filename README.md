@@ -24,7 +24,7 @@ In **Settings → Offline**, choose **Download all** or **Download** beside one 
 
 Sender icons use the sender’s domain. Miwa requests site icons from Google using the domain alone, with direct icons for selected brands. For personal photos, enable the People API in the Google Cloud project and choose **Settings → Accounts → Enable contact photos** for each mailbox. Google requests read access to contacts. Miwa matches the exact sender address and skips default profile images. Turning off remote images also stops these lookups.
 
-Pinning, marking done and reviewing senders are local actions. Search supports quoted phrases and the prefixes `subject:`, `sender:`, `body:` and `attachment:`. Reply and forward open the system mail composer.
+Pinning, marking done and reviewing senders are local actions. Press **⌘F** to search downloaded mail. Combine words or quoted phrases with `from:` (or `sender:`), `subject:`, `body:`, `filename:` (or `attachment:`), `has:attachment`, `is:read`, `is:unread` and `is:pinned`. Prefix a term with `-` to exclude it. For example, `from:alex "project plan" -filename:draft` finds matching conversations in the current view. Sender and subject matches rank above body matches, with newer conversations first for equal scores. Reply and forward open the system mail composer.
 
 ## Source
 
