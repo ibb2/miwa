@@ -84,6 +84,7 @@ component Miwa
   state opening = ""
   state waiting = ""
   state markRead = false
+  state readDue = false
   state selected = ""
   state messageId = ""
   state subjectHidden = false
@@ -132,6 +133,16 @@ component Miwa
   derive busy = pending(changed)
   derive problem = match changed { case some(r) => r.error, case none => "" }
   derive reviewing = page == "Gatekeeper" or page == "Blocked"
+  derive readingUnread = markRead and selected != "" and detail.thread == selected and detail.unread and detail.messages.length > 0
+  task readDelay when readingUnread and not readDue
+    after(5000, readElapsed)
+  action readElapsed
+    readDue = true
+  task readWhenIdle when readingUnread and readDue and not busy
+    after(1, markThreadRead)
+  action markThreadRead
+    if readingUnread and readDue and not busy
+      changeItem("read", selected, "")
   task first mount
     after(800, sync)
   task periodic mount
@@ -143,7 +154,7 @@ component Miwa
   action fetchResult
     if not busy and waiting != ""
       let key = waiting
-      changeItem((markRead ? "read" : "fetch"), key, "")
+      changeItem("fetch", key, "")
       opening = key
       waiting = ""
   task mergeResults when ready and revision != online.revision
@@ -159,7 +170,7 @@ component Miwa
     segment = 0
     refresh online
   action sync
-    if not busy and waiting == "" and (syncing or boxData.accounts.length > 0)
+    if not busy and waiting == "" and not (readingUnread and readDue) and (syncing or boxData.accounts.length > 0)
       send changed = update((syncing and downloadTotal > 0 ? "continue" : "sync"), "", "", clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action finish
     trashingSender = ""
@@ -214,16 +225,18 @@ component Miwa
       query = q
   action changeItem(op: string, id: string, value: string)
     if not busy
+      if op == "read" or op == "unread"
+        markRead = false
       send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action toggleDone
     showDone = not showDone
   action openThread(id: string, unread: bool, mid: string)
     waiting = ""
     opening = ""
+    markRead = unread
     displayThread(id, mid)
-    if unread
-      changeItem("read", id, "")
   action displayThread(id: string, mid: string)
+    readDue = false
     messageId = mid
     selected = id
     subjectHidden = false
