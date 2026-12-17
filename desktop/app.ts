@@ -16,6 +16,7 @@ import {
   gmailMatches,
   batchSessions,
   sync,
+  trashSender,
   type CachedThread,
   type Letter,
 } from './gmail';
@@ -137,6 +138,14 @@ const sharedDomains = new Set([
   'aol.com',
   'fastmail.com',
 ]);
+const iconDomains = new Map([
+  ['marketing.7eleven.com.au', '7eleven.com.au'],
+  ['e.atlassian.com', 'atlassian.com'],
+  ['accounts.google.com', 'google.com'],
+  ['notify.cloudflare.com', 'cloudflare.com'],
+  ['e-mail.hoyoverse.com', 'hoyoverse.com'],
+]);
+
 function senderLogo(address: string) {
   const domain = address.split('@')[1];
   if (!domain || !/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(domain) || sharedDomains.has(domain))
@@ -144,14 +153,33 @@ function senderLogo(address: string) {
   const brand = brandIcons.find((b) =>
     b.domains.some((d) => domain === d || domain.endsWith('.' + d)),
   );
-  return brand?.icon ?? 'https://www.google.com/s2/favicons?sz=128&domain=' + domain;
+  return (
+    brand?.icon ??
+    'https://www.google.com/s2/favicons?sz=128&domain=' + (iconDomains.get(domain) ?? domain)
+  );
 }
+type Review = {
+  id: string;
+  thread: string;
+  account: string;
+  subject: string;
+  sent: number;
+  date: string;
+};
+type Sender = {
+  email: string;
+  name: string;
+  initials: string;
+  blocked: boolean;
+  reviews: Review[];
+};
+
 const sources: Sources = {
   gmailSearch: ([query, account, segment, slots], store, storage) => {
     const sessions = batchSessions(store, query.trim() ? slots : []);
     return use(storage, (db) => searchGmail(db, sessions, account, query, segment));
   },
-  mailbox: ([account, page, query, sender, showDone, revision, locale, zone, now], _, storage) =>
+  mailbox: ([account, page, query, showDone, revision, locale, zone, now], _, storage) =>
     use(storage, async (db) => {
       const list = await accounts(db);
       const selected = list.filter((a) => !account || a.email === account);
@@ -165,7 +193,7 @@ const sources: Sources = {
           contactPhotos: !!contactPhotos,
         })),
         threadRows: '[]',
-        senders: [],
+        senderRows: '[]',
         total: 0,
         inbox: 0,
         pins: 0,
@@ -179,7 +207,7 @@ const sources: Sources = {
           String(status),
         ]),
       );
-      const people = new Map<string, (typeof result.senders)[number]>();
+      const people = new Map<string, Sender>();
       const reviewing = page === 'Gatekeeper' || page === 'Blocked';
       const search = compileSearch(query);
       const excludePinned = /(^|\s)-is:pinned(\s|$)/i.test(query);
@@ -259,27 +287,12 @@ const sources: Sources = {
               email,
               name,
               initials: initials(name),
-              reviews: [] as Result<'mailbox'>['senders'][number]['reviews'],
-              count: 0,
+              reviews: [],
               blocked: status === 'blocked',
             };
             if (!people.has(email) && !status && t.receivedAt < (since.get(t.accountId) ?? 0))
               continue;
             people.set(email, person);
-            person.count += t.senders?.filter((a) => a === email).length ?? 1;
-            if (reviewing && match && sender === email) {
-              for (const m of await letters(db, t.id)) {
-                if ((m.from ?? m.reply[0]) !== email) continue;
-                person.reviews.push({
-                  thread: t.id,
-                  id: m.id,
-                  account: t.accountId,
-                  subject: t.subject,
-                  snippet: m.body.slice(0, 160),
-                  date: stamp(m.sent),
-                });
-              }
-            }
           }
           if (!reviewing) {
             if (
@@ -306,9 +319,45 @@ const sources: Sources = {
       result.pendingCount = senders.filter((s) => !s.blocked).length;
       result.blockedCount = senders.length - result.pendingCount;
       if (reviewing) {
-        const visible = new Set(rows.flatMap((t) => t.from));
-        result.senders = senders.filter(
-          (s) => visible.has(s.email) && s.blocked === (page === 'Blocked'),
+        const cards = senders.filter((s) => s.blocked === (page === 'Blocked'));
+        const candidates = rows.filter((t) =>
+          t.from.some((email) => people.get(email)?.blocked === (page === 'Blocked')),
+        );
+        // Only project the preview fields. HTML and attachments stay in SQLite.
+        for (let i = 0; i < candidates.length; i += 40) {
+          const batch = candidates.slice(i, i + 40);
+          const lookup = new Map(batch.map((t) => [t.id, t]));
+          const previews = await db.query(
+            `SELECT t.id, m.value->>'$.id', m.value->>'$.from', m.value->>'$.sent',
+              m.value->>'$.sender'
+             FROM threads t, json_each(t.letters) m WHERE t.id IN (${batch.map(() => '?').join(',')})`,
+            batch.map((t) => t.id),
+          );
+          for (const [key, id, from, time, rawSender] of previews.rows) {
+            const card = people.get(String(from));
+            const thread = lookup.get(String(key));
+            if (!card || !thread || card.blocked !== (page === 'Blocked')) continue;
+            const sent = Number(time);
+            if (card.name === card.email && rawSender) {
+              card.name = nameOf(String(rawSender));
+              card.initials = initials(card.name);
+            }
+            card.reviews.push({
+              thread: thread.id,
+              id: String(id),
+              account: thread.accountId,
+              subject: thread.subject,
+              sent,
+              date: stamp(sent),
+            });
+          }
+        }
+        for (const card of cards) card.reviews.sort((a, b) => b.sent - a.sent);
+        result.senderRows = JSON.stringify(
+          cards
+            .filter((s) => s.reviews.length)
+            .sort((a, b) => b.reviews[0].sent - a.reviews[0].sent)
+            .map((card) => ({ ...card, logo: senderLogo(card.email) })),
         );
       } else {
         for (const [id, t] of remote) {
@@ -452,6 +501,7 @@ const sources: Sources = {
       'done',
       'Trash',
       'Trash thread',
+      'Trash sender',
       'archive',
       'read',
       'unread',
@@ -561,6 +611,9 @@ const sources: Sources = {
           if (waiting) reply.status += ' Retrying ' + waiting + ' on the next sync.';
           break;
         }
+        case 'Trash sender':
+          await trashSender(db, list, sessions, id, now);
+          break;
         case 'decide':
           await db.execute('INSERT OR REPLACE INTO decisions(email,status) VALUES(?,?)', [
             id,

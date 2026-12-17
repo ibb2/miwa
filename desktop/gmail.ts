@@ -747,3 +747,83 @@ export async function sync(
   await saveAccount(db, a);
   return { notices, error };
 }
+
+// Snapshot Gmail's candidates before moving anything. Trashing during pagination
+// would change the result set, and a new message must still reach Gatekeeper.
+export async function trashSender(
+  db: Database,
+  list: Account[],
+  store: OAuthStore,
+  address: string,
+  cutoff: number,
+) {
+  if (
+    !/^[^\s<>@"]+@[^\s<>@"]+$/.test(address) ||
+    list.some((a) => a.email.toLowerCase() === address)
+  ) {
+    throw Error('Choose a sender other than your own account.');
+  }
+  const targets: { account: Account; id: string; threadId: string }[] = [];
+  for (const account of list) {
+    const request = client(account, store);
+    const q = encodeURIComponent('from:"' + address + '" before:' + Math.ceil(cutoff / 1000));
+    let token = '';
+    do {
+      const page = await request<{
+        messages?: { id: string; threadId: string }[];
+        nextPageToken?: string;
+      }>(
+        '/messages?maxResults=500&q=' +
+          q +
+          (token ? '&pageToken=' + encodeURIComponent(token) : ''),
+      );
+      for (const hit of page.messages ?? []) targets.push({ account, ...hit });
+      token = page.nextPageToken ?? '';
+    } while (token);
+  }
+
+  const changed = new Map<string, (typeof targets)[number]>();
+  let failed = false;
+  await mapWithConcurrency(targets, 3, async (target) => {
+    if (failed) return;
+    const { account, id, threadId } = target;
+    const request = client(account, store);
+    try {
+      // Gmail's from: can match display names and aliases. Verify the actual
+      // From header and move just this message, never the entire conversation.
+      const m = await request<Message>('/messages/' + id + '?format=metadata&metadataHeaders=From');
+      const from = parseAddresses(id, m.payload?.headers ?? []).filter((a) => a.kind === 'from');
+      if (
+        from.length !== 1 ||
+        from[0].address?.toLowerCase() !== address ||
+        !visibleMessage(m) ||
+        m.labelIds?.includes('DRAFT') ||
+        !(Number(m.internalDate) <= cutoff)
+      )
+        return;
+      await request('/messages/' + id + '/trash', {});
+      changed.set(account.email + ':' + threadId, target);
+    } catch (error) {
+      if (!(error instanceof GmailError && error.status === 404)) failed = true;
+    }
+  });
+
+  // Reconcile partial successes too. Keep other people's replies and avoid
+  // downloading archived conversations that weren't cached in the first place.
+  for (const [key, { account, threadId }] of changed) {
+    if (!(await db.query('SELECT id FROM threads WHERE id=?', [key])).rows.length) continue;
+    try {
+      await download(db, account, client(account, store), threadId, false);
+    } catch {
+      const current = (await accounts(db)).find((a) => a.email === account.email);
+      if (current) {
+        current.retry = [...new Set([...(current.retry ?? []), threadId])];
+        await saveAccount(db, current);
+      }
+      failed = true;
+    }
+  }
+  if (failed) throw Error('Some messages could not be moved or refreshed. Sync and try again.');
+  if (!changed.size)
+    throw Error('No matching messages were found in Gmail. Refresh your inbox and try again.');
+}

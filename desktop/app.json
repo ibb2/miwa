@@ -9,7 +9,7 @@
     "id": "com.ib.miwa",
     "name": "Miwa"
   },
-  "modules": ["miwa-message", "miwa-avatar", "miwa-toolbar", "miwa-list", "miwa-empty", "miwa-tabs", "miwa-address"],
+  "modules": ["miwa-message", "miwa-avatar", "miwa-toolbar", "miwa-list", "miwa-empty", "miwa-tabs", "miwa-gatekeeper", "miwa-address"],
   "host": {
     "web": {},
     "macos": {

@@ -5,6 +5,7 @@ final class MailModule: ExactModule {
     override class var views: [String: ExactNativeFactory] {
         ["miwa-toolbar": ExactNativeFactory { MailToolbar($0, $1) },
          "miwa-avatar": ExactNativeFactory { SenderAvatar($0, $1) },
+         "miwa-gatekeeper": ExactNativeFactory { try GatekeeperView($0, $1) },
          "miwa-list": ExactNativeFactory { try MailList($0, $1) },
          "miwa-empty": ExactNativeFactory { MailPlaceholder($0, $1) },
          "miwa-address": ExactNativeFactory { MailAddressView($0, $1) },
@@ -23,39 +24,54 @@ private func imageMap(_ json: String?) -> [String:String] {
 }
 
 private final class SenderAvatar: ExactNativeInstance {
-    private static let session = URLSession(configuration: .ephemeral)
-    private static let cache = NSCache<NSString, NSImage>()
-    private let image = NSImageView()
-    private let initials = NSTextField(labelWithString: "")
-    private let container = NSView(frame: NSRect(x: 0, y: 0, width: 38, height: 38))
-    private var task: URLSessionDataTask?
-    private var current = ""
-    override var view: NSView { container }
+    private let icon = SenderIconView()
+    override var view: NSView { icon }
 
     init(_ props: [String:String], _ events: ExactNativeEvents) {
         super.init(events: events)
-        container.wantsLayer = true
-        container.layer?.cornerRadius = 19
-        container.layer?.masksToBounds = true
-        container.layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.89, blue: 0.87, alpha: 1).cgColor
-        initials.frame = NSRect(x: 0, y: 10, width: 38, height: 18)
-        initials.alignment = .center
-        initials.font = .systemFont(ofSize: 13, weight: .semibold)
-        initials.textColor = NSColor(srgbRed: 0.55, green: 0.32, blue: 0.28, alpha: 1)
-        container.addSubview(initials)
-        image.frame = container.bounds
-        image.imageScaling = .scaleProportionallyUpOrDown
-        image.wantsLayer = true
-        image.layer?.backgroundColor = NSColor.white.cgColor
-        image.isHidden = true
-        container.addSubview(image)
         setProps(props)
     }
 
     override func setProps(_ props: [String:String]) {
-        initials.stringValue = props["initials"] ?? ""
         let profile = imageMap(props["portraits"])[props["address"] ?? ""]
         let src = props["remote"] == "true" ? (profile ?? props["logo"] ?? "") : ""
+        icon.update(initials: props["initials"] ?? "", source: src)
+    }
+
+    override func destroy() { icon.cancel() }
+}
+
+final class SenderIconView: NSView {
+    private static let session = URLSession(configuration: .ephemeral)
+    private static let cache = NSCache<NSString, NSImage>()
+    private let image = NSImageView()
+    private let initials = NSTextField(labelWithString: "")
+    private var task: URLSessionDataTask?
+    private var current = ""
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 38, height: 38))
+        wantsLayer = true
+        layer?.cornerRadius = 19
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.89, blue: 0.87, alpha: 1).cgColor
+        initials.frame = NSRect(x: 0, y: 10, width: 38, height: 18)
+        initials.alignment = .center
+        initials.font = .systemFont(ofSize: 13, weight: .semibold)
+        initials.textColor = NSColor(srgbRed: 0.55, green: 0.32, blue: 0.28, alpha: 1)
+        addSubview(initials)
+        image.frame = bounds
+        image.imageScaling = .scaleProportionallyUpOrDown
+        image.wantsLayer = true
+        image.layer?.backgroundColor = NSColor.white.cgColor
+        image.isHidden = true
+        addSubview(image)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(initials text: String, source src: String) {
+        initials.stringValue = text
         guard src != current else { return }
         task?.cancel()
         current = src
@@ -81,7 +97,7 @@ private final class SenderAvatar: ExactNativeInstance {
         task?.resume()
     }
 
-    override func destroy() { task?.cancel() }
+    func cancel() { task?.cancel() }
 }
 
 private final class MailNavigation: NSObject, WKNavigationDelegate {

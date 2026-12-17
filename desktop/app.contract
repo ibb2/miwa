@@ -5,13 +5,6 @@ shape Account
   email: string
   slot: number
   contactPhotos: bool
-shape Sender
-  email: string
-  name: string
-  initials: string
-  reviews: Review[]
-  blocked: bool
-  count: number
 shape OnlineResults
   query: string
   account: string
@@ -24,19 +17,12 @@ shape Mailbox
   hiddenDone: bool
   accounts: Account[]
   threadRows: string
-  senders: Sender[]
+  senderRows: string
   total: number
   inbox: number
   pins: number
   pendingCount: number
   blockedCount: number
-shape Review
-  thread: string
-  id: string
-  subject: string
-  snippet: string
-  account: string
-  date: string
 shape FileItem
   id: string
   name: string
@@ -97,7 +83,6 @@ component Miwa
   state waiting = ""
   state markRead = false
   state selected = ""
-  state sender = ""
   state messageId = ""
   state subjectHidden = false
   state folded: string [] = []
@@ -120,11 +105,12 @@ component Miwa
   state confirm = ""
   state target = ""
   state trashThread = ""
+  state trashingSender = ""
   state syncing = false
   state downloadTotal = 0
   state downloaded = 0
   state syncStatus = ""
-  resource boxData = mailbox(account, page, query, sender, showDone, revision, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
+  resource boxData = mailbox(account, page, query, showDone, revision, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
   resource online = gmailSearch((page == "Inbox" ? query : ""), account, segment, boxData.accounts.filter(a => account == "" or a.email == account).map(a => a.slot)) as shape OnlineResults else empty()
   derive currentSearch = query != "" and page == "Inbox" and online.query == query and online.account == account
   derive ready = currentSearch and not pending(online) and not failed(online)
@@ -172,6 +158,7 @@ component Miwa
     if not busy and waiting == "" and (syncing or boxData.accounts.length > 0)
       send changed = update((syncing and downloadTotal > 0 ? "continue" : "sync"), "", "", clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action finish
+    trashingSender = ""
     if opening != ""
       if problem == ""
         displayThread(opening, "")
@@ -204,7 +191,6 @@ component Miwa
   action navigateTo(p: string)
     page = p
     selected = ""
-    sender = ""
     waiting = ""
     opening = ""
     revision = 0
@@ -222,7 +208,6 @@ component Miwa
       revision = 0
       segment = 0
       query = q
-      sender = ""
   action changeItem(op: string, id: string, value: string)
     if not busy
       send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
@@ -241,12 +226,26 @@ component Miwa
     folded = []
     addresses = ""
     confirm = ""
-  action review(email: string)
-    sender = email
-    selected = ""
+  action senderEvent(event: string)
+    let split = event.indexOf(":")
+    let op = event.slice(0, split)
+    let value = event.slice(split + 1)
+    if op == "open" or op == "trash"
+      let end = value.indexOf("\n")
+      let mid = value.slice(0, end)
+      let thread = value.slice(end + 1)
+      if op == "open"
+        openThread(thread, false, mid)
+      else
+        askTrash(thread, mid)
+    else if op == "trashSender" and not busy
+      trashingSender = value
+      changeItem("Trash sender", value, "")
+    else if op == "approved" or op == "blocked"
+      decide(value, op)
   action decide(email: string, decision: string)
     changeItem("decide", email, decision)
-    review("")
+    selected = ""
   action ask(op: string, id: string)
     confirm = op
     target = id
@@ -327,7 +326,6 @@ component Miwa
     else
       page = mailPage
       query = mailQuery
-      sender = ""
   action toolbar(op: string)
     if op == "back"
       back()
@@ -337,7 +335,6 @@ component Miwa
       navigateTo("Gatekeeper")
     else if op == "blocked" or op == "new"
       page = op == "new" ? "Gatekeeper" : "Blocked"
-      sender = ""
     else if op.startsWith("account:")
       choose(op.slice(8))
     else if op == "toggle"
@@ -524,59 +521,17 @@ component Miwa
                             font-size=14
                             line-height=1.5
       else if reviewing
-        scroll flex=1 min-height=0
-          column width="100%" align-items="center"
-            column width="100%"
-              max-width=1040
-              align-self="center"
-              padding="12px 24px 16px"
-              box-sizing="border-box"
-              gap=16
-              if boxData.senders.length == 0
-                text (query != "" ? "No matching senders or emails." : page == "Blocked" ? "No blocked senders." : "No new senders to review.") font-size=13
-                  opacity=0.6
-                  padding="24px 0"
-              for s in boxData.senders key=s.email
-                column
-                  row align-items="center" gap=12 padding="14px 0"
-                    column width=32
-                      height=32
-                      border-radius=16
-                      background-color="light-dark(#5AA3CC33, #73B9DF33)"
-                      align-items="center"
-                      justify-content="center"
-                      text s.initials color="light-dark(#5AA3CC, #73B9DF)" font-weight=600
-                    row press=review((sender == s.email ? "" : s.email))
-                      flex=1
-                      gap=10
-                      align-items="center"
-                      column gap=3 flex=1
-                        text s.name font-size=13 font-weight=600
-                        if s.email != s.name
-                          text s.email font-size=11 opacity=0.6
-                      text (s.count == 1 ? "1 email" : `${s.count} emails`) font-size=11 opacity=0.6
-                      text (sender == s.email ? "⌄" : "›") opacity=0.6
-                    if s.blocked
-                      button press=decide(s.email, "approved") disabled=busy
-                        text "Unblock"
-                    else
-                      button press=decide(s.email, "blocked") disabled=busy
-                        text "Block"
-                      button press=decide(s.email, "approved") disabled=busy buttonStyle="filled"
-                        text "Allow"
-                  if sender == s.email
-                    column padding-left=44 padding-bottom=12
-                      for r in s.reviews key=r.id
-                        row gap=12 padding=10 align-items="center"
-                          column flex=1 press=openThread(r.thread, false, r.id) gap=3
-                            text r.subject font-weight=600 line-clamp=1
-                            text r.snippet font-size=12 opacity=0.65 line-clamp=1
-                          text r.account font-size=11 opacity=0.65
-                          text r.date font-size=11 opacity=0.65
-                          button press=askTrash(r.thread, r.id)
-                            buttonStyle="plain"
-                            aria-label="Move to Trash"
-                            image "symbol:delete"
+        miwa-gatekeeper flex=1
+          min-height=0
+          senderRows=boxData.senderRows
+          remote=remoteImages
+          trashingSender=trashingSender
+          blocked=(page == "Blocked")
+          manyAccounts=(boxData.accounts.length > 1)
+          query=query
+          busy=busy
+          reviewLoading=pending(boxData)
+          message=senderEvent
       else if boxData.accounts.length == 0
         column flex=1 align-items="center" justify-content="center"
           miwa-empty width=460
