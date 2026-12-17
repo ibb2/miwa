@@ -118,12 +118,16 @@ private struct EmptyMailbox: View {
     var body: some View {
         VStack(spacing: 0) {
             MailArtwork(symbol: props["symbol"] ?? "")
-            Text(props["heading"] ?? "")
-                .font(.system(size: 25, weight: .bold, design: .rounded))
-                .padding(.top, 15)
-            Text(props["caption"] ?? "")
-                .font(.system(size: 14)).foregroundStyle(.secondary)
-                .lineSpacing(3).frame(maxWidth: 350).padding(.top, 6)
+            if props["searching"] == "true" {
+                SearchActivity(status: props["heading"] ?? "").padding(.top, 20)
+            } else {
+                Text(props["heading"] ?? "")
+                    .font(.system(size: 25, weight: .bold, design: .rounded))
+                    .padding(.top, 15)
+                Text(props["caption"] ?? "")
+                    .font(.system(size: 14)).foregroundStyle(.secondary)
+                    .lineSpacing(3).frame(maxWidth: 350).padding(.top, 6)
+            }
             if let label = props["button"], !label.isEmpty {
                 Button { events.press() } label: {
                     Text(label).fontWeight(.semibold).padding(.horizontal, 10)

@@ -12,6 +12,8 @@ import {
   removeThread,
   saveAccount,
   searchIndex,
+  searchGmail,
+  gmailMatches,
   batchSessions,
   sync,
   type CachedThread,
@@ -145,7 +147,11 @@ function senderLogo(address: string) {
   return brand?.icon ?? 'https://www.google.com/s2/favicons?sz=128&domain=' + domain;
 }
 const sources: Sources = {
-  mailbox: ([account, page, query, sender, showDone, locale, zone, now], _, storage) =>
+  gmailSearch: ([query, account, segment, slots], store, storage) => {
+    const sessions = batchSessions(store, query.trim() ? slots : []);
+    return use(storage, (db) => searchGmail(db, sessions, account, query, segment));
+  },
+  mailbox: ([account, page, query, sender, showDone, revision, locale, zone, now], _, storage) =>
     use(storage, async (db) => {
       const list = await accounts(db);
       const selected = list.filter((a) => !account || a.email === account);
@@ -176,6 +182,12 @@ const sources: Sources = {
       const people = new Map<string, (typeof result.senders)[number]>();
       const reviewing = page === 'Gatekeeper' || page === 'Blocked';
       const search = compileSearch(query);
+      const excludePinned = /(^|\s)-is:pinned(\s|$)/i.test(query);
+      const remote =
+        page === 'Inbox'
+          ? gmailMatches(account, query, revision)
+          : new Map<string, CachedThread | null>();
+      const uncached = new Set<string>();
       const rows: CachedThread[] = [];
       const scores = new Map<string, number>();
       const own = new Set(list.map((a) => a.email));
@@ -234,8 +246,12 @@ const sources: Sources = {
           }
         }
         for (const t of threads) {
-          const match = search.matches(t, searchIndex.get(t.id));
-          for (const email of t.from) {
+          const gmailMatch = remote.delete(t.id) && !(excludePinned && t.pinned);
+          if (t.outsideInbox && (reviewing || (!query && !t.pinned))) continue;
+          const match =
+            search.matches(t, searchIndex.get(t.id)) ??
+            (gmailMatch ? { score: 0, preview: '' } : undefined);
+          for (const email of t.outsideInbox ? [] : t.from) {
             const status = decisions.get(email);
             if (own.has(email) || status === 'approved') continue;
             const name = t.sender.toLowerCase().includes(email) ? nameOf(t.sender) : email;
@@ -295,8 +311,20 @@ const sources: Sources = {
           (s) => visible.has(s.email) && s.blocked === (page === 'Blocked'),
         );
       } else {
-        // The SQL order breaks ties by recency.
-        if (query) rows.sort((a, b) => scores.get(b.id)! - scores.get(a.id)!);
+        for (const [id, t] of remote) {
+          if (
+            !t ||
+            !selected.some((a) => a.email === t.accountId) ||
+            t.from.some((f) => decisions.get(f) === 'blocked')
+          )
+            continue;
+          uncached.add(id);
+          result.hasMail = true;
+          rows.push(t);
+          scores.set(id, search.matches(t, indexThread(t))?.score ?? 0);
+        }
+        if (query)
+          rows.sort((a, b) => scores.get(b.id)! - scores.get(a.id)! || b.receivedAt - a.receivedAt);
         const pins = rows.filter((t) => t.pinned);
         result.inbox = rows.length;
         result.pins = pins.length;
@@ -304,7 +332,7 @@ const sources: Sources = {
         result.total = displayed.length;
         result.threadRows = JSON.stringify(
           displayed.map((t) => ({
-            id: t.id,
+            id: uncached.has(t.id) ? 'remote:' + t.id : t.id,
             count: t.messageCount,
             sender: nameOf(t.sender),
             subject: t.subject,
@@ -419,6 +447,9 @@ const sources: Sources = {
       'sync',
       'continue',
       'file',
+      'fetch',
+      'pin',
+      'done',
       'Trash',
       'Trash thread',
       'archive',
@@ -440,7 +471,19 @@ const sources: Sources = {
         path: '',
       };
       const list = await accounts(db);
+      if (
+        ['fetch', 'pin', 'done', 'read', 'unread', 'archive'].includes(op) &&
+        !(await db.query('SELECT id FROM threads WHERE id=?', [id])).rows.length
+      ) {
+        const a = list.find((a) => id.startsWith(a.email + ':'));
+        if (!a) throw Error('This account is disconnected.');
+        await download(db, a, client(a, sessions), id.slice(a.email.length + 1), false, true);
+        if (!(await db.query('SELECT id FROM threads WHERE id=?', [id])).rows.length)
+          throw Error('This conversation is no longer available.');
+      }
       switch (op) {
+        case 'fetch':
+          break;
         case 'photos':
         case 'connect':
           await connect(db, store, list, now, op === 'photos' ? id : '');
@@ -582,7 +625,7 @@ const sources: Sources = {
         }
       }
       const counts = await db.query(
-        "SELECT email, COUNT(*) FROM threads WHERE json_extract(summary,'$.unread')=1 AND done=0 GROUP BY email",
+        "SELECT email, COUNT(*) FROM threads WHERE json_extract(summary,'$.unread')=1 AND NOT COALESCE(json_extract(summary,'$.outsideInbox'),0) AND done=0 GROUP BY email",
       );
       for (const [email, count] of counts.rows)
         if (!muted.includes(String(email))) reply.unread += Number(count);

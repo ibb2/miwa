@@ -24,7 +24,9 @@ In **Settings → Offline**, choose **Download all** or **Download** beside one 
 
 Sender icons use the sender’s domain. Miwa requests site icons from Google using the domain alone, with direct icons for selected brands. For personal photos, enable the People API in the Google Cloud project and choose **Settings → Accounts → Enable contact photos** for each mailbox. Google requests read access to contacts. Miwa matches the exact sender address and skips default profile images. Turning off remote images also stops these lookups.
 
-Pinning, marking done and reviewing senders are local actions. Press **⌘F** to search downloaded mail. Combine words or quoted phrases with `from:` (or `sender:`), `subject:`, `body:`, `filename:` (or `attachment:`), `has:attachment`, `is:read`, `is:unread` and `is:pinned`. Prefix a term with `-` to exclude it. For example, `from:alex "project plan" -filename:draft` finds matching conversations in the current view. Sender and subject matches rank above body matches, with newer conversations first for equal scores. Reply and forward open the system mail composer.
+Pinning, marking done and reviewing senders are local actions. Press **⌘F** to search the selected Gmail account or all connected accounts in All inboxes. Downloaded mail is searched locally. In the Inbox tab, Miwa also sends your query to Gmail to find older, sent and archived mail. Spam and Trash are excluded. Scroll for more results. Opening a result saves that conversation for offline reading. Pinned and Gatekeeper searches stay local.
+
+Combine words or quoted phrases with `from:` (or `sender:`), `subject:`, `body:`, `filename:` (or `attachment:`), `has:attachment`, `is:read`, `is:unread` and `is:pinned`. The `body:` filter searches only message bodies locally and uses general text search on Gmail. Prefix a term with `-` to exclude it. For example, `from:alex "project plan" -filename:draft` finds matching conversations in the current view. Sender and subject matches rank above body matches, with newer conversations first for equal scores. Reply and forward open the system mail composer.
 
 ## Source
 

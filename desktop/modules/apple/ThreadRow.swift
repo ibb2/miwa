@@ -560,6 +560,13 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
   var rows: [MailRow] = []
   var previews = true
   var send: ((String) -> Void)?
+  var nextSegment = "0"
+
+  func requestNextIfNeeded(_ index: Int) {
+    guard nextSegment != "0", index >= rows.count - 8 else { return }
+    nextSegment = "0"
+    DispatchQueue.main.async { [weak self] in self?.send?("next:") }
+  }
 
   override init() {
     super.init()
@@ -587,6 +594,7 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
     let row = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? NativeThreadRowView
       ?? NativeThreadRowView(frame: .zero)
     row.identifier = Self.cellID
+    requestNextIfNeeded(index)
     let item = rows[index]
     row.rowKey = item.id
     row.sender = item.sender
@@ -645,9 +653,12 @@ final class MailList: ExactNativeInstance {
       source.previews = previews
       source.table.reloadData()
     }
+    source.nextSegment = props["nextSegment"] ?? "0"
     if context != listContext {
       listContext = context
       if !source.rows.isEmpty { source.table.scrollRowToVisible(0) }
     }
+    let visible = source.table.rows(in: source.table.visibleRect)
+    if visible.length > 0 { source.requestNextIfNeeded(NSMaxRange(visible) - 1) }
   }
 }

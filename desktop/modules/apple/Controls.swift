@@ -19,6 +19,19 @@ extension View {
     }
 }
 
+struct SearchActivity: View {
+    let status: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text(status).font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 final class MailTabs: ExactNativeInstance {
     let host = NSHostingView(rootView: AnyView(EmptyView()))
     override var view: NSView { host }
@@ -40,6 +53,16 @@ final class MailTabs: ExactNativeInstance {
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer()
+            if let status = p["searchStatus"], !status.isEmpty {
+                SearchActivity(status: status)
+            } else if p["searchFailed"] == "true" {
+                Button { [events] in events.message("retry") } label: {
+                    Label("Retry Gmail search", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 12, weight: .medium))
+                .help("Some Gmail results are unavailable")
+            }
         })
     }
 }
