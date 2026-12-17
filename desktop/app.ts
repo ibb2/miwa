@@ -1,6 +1,7 @@
 import type { Answer, Database, Result, Sources, Storage } from './app.contract.d.ts';
 import {
   accounts,
+  accountPictures,
   client,
   connect,
   contactPortraits,
@@ -175,11 +176,16 @@ type Sender = {
 };
 
 const sources: Sources = {
+  accountPictures: ([slots], store) => ({ data: JSON.stringify(accountPictures(store, slots)) }),
   gmailSearch: ([query, account, segment, slots], store, storage) => {
     const sessions = batchSessions(store, query.trim() ? slots : []);
     return use(storage, (db) => searchGmail(db, sessions, account, query, segment));
   },
-  mailbox: ([account, page, query, showDone, revision, locale, zone, now], _, storage) =>
+  mailbox: (
+    [account, page, query, showDone, revision, senderIcons, locale, zone, now],
+    _,
+    storage,
+  ) =>
     use(storage, async (db) => {
       const list = await accounts(db);
       const selected = list.filter((a) => !account || a.email === account);
@@ -384,6 +390,14 @@ const sources: Sources = {
             id: uncached.has(t.id) ? 'remote:' + t.id : t.id,
             count: t.messageCount,
             sender: nameOf(t.sender),
+            ...(senderIcons
+              ? {
+                  logo: senderLogo(
+                    (t.sender.match(/<([^<>]+)>\s*$/)?.[1] ?? t.sender).trim().toLowerCase(),
+                  ),
+                  initials: initials(nameOf(t.sender)),
+                }
+              : {}),
             subject: t.subject,
             snippet: t.preview || t.snippet,
             date: stamp(t.receivedAt),

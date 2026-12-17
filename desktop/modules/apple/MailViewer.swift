@@ -18,7 +18,7 @@ final class MailModule: ExactModule {
 
 let exactModule: ExactModule.Type = MailModule.self
 
-private func imageMap(_ json: String?) -> [String:String] {
+func imageMap(_ json: String?) -> [String:String] {
     guard let json, !json.isEmpty else { return [:] }
     return (try? JSONDecoder().decode([String:String].self, from: Data(json.utf8))) ?? [:]
 }
@@ -49,15 +49,15 @@ final class SenderIconView: NSView {
     private var task: URLSessionDataTask?
     private var current = ""
 
-    init() {
-        super.init(frame: NSRect(x: 0, y: 0, width: 38, height: 38))
+    init(size: CGFloat = 38) {
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
         wantsLayer = true
-        layer?.cornerRadius = 19
+        layer?.cornerRadius = size / 2
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor(srgbRed: 0.96, green: 0.89, blue: 0.87, alpha: 1).cgColor
-        initials.frame = NSRect(x: 0, y: 10, width: 38, height: 18)
+        initials.frame = NSRect(x: 0, y: (size - 18) / 2, width: size, height: 18)
         initials.alignment = .center
-        initials.font = .systemFont(ofSize: 13, weight: .semibold)
+        initials.font = .systemFont(ofSize: min(13, size * 0.4), weight: .semibold)
         initials.textColor = NSColor(srgbRed: 0.55, green: 0.32, blue: 0.28, alpha: 1)
         addSubview(initials)
         image.frame = bounds
@@ -76,25 +76,31 @@ final class SenderIconView: NSView {
         task?.cancel()
         current = src
         image.isHidden = true
-        guard !src.isEmpty else { return }
-        if let cached = Self.cache.object(forKey: src as NSString) {
-            image.image = cached
-            image.isHidden = false
-            return
+        task = Self.load(src) { [weak self] icon in
+            guard let self, self.current == src else { return }
+            self.image.image = icon
+            self.image.isHidden = false
         }
-        guard let url = URL(string: src), url.scheme == "https" else { return }
-        let key = src
-        task = Self.session.dataTask(with: url) { [weak self] data, response, _ in
+    }
+
+    static func load(_ src: String, completion: @escaping (NSImage) -> Void) -> URLSessionDataTask? {
+        guard !src.isEmpty else { return nil }
+        if let cached = cache.object(forKey: src as NSString) {
+            completion(cached)
+            return nil
+        }
+        guard let url = URL(string: src), url.scheme == "https" else { return nil }
+        let task = session.dataTask(with: url) { data, response, _ in
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   response?.mimeType?.hasPrefix("image/") == true, let data else { return }
             DispatchQueue.main.async {
-                guard let self, self.current == key, let icon = NSImage(data: data) else { return }
-                Self.cache.setObject(icon, forKey: key as NSString, cost: data.count)
-                self.image.image = icon
-                self.image.isHidden = false
+                guard let icon = NSImage(data: data) else { return }
+                cache.setObject(icon, forKey: src as NSString, cost: data.count)
+                completion(icon)
             }
         }
-        task?.resume()
+        task.resume()
+        return task
     }
 
     func cancel() { task?.cancel() }

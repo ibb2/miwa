@@ -47,6 +47,21 @@ const googleProvider = (key: string, contacts = false) =>
   });
 const providers = keys.map((key) => googleProvider(key));
 
+export function accountPictures(store: OAuthStore, slots: number[]) {
+  const pictures: Record<string, string> = {};
+  for (const slot of slots) {
+    const claims = providers[slot].claims(store);
+    if (
+      typeof claims?.email === 'string' &&
+      typeof claims.picture === 'string' &&
+      claims.picture.startsWith('https://')
+    ) {
+      pictures[claims.email.toLowerCase()] = claims.picture;
+    }
+  }
+  return pictures;
+}
+
 export type Account = {
   email: string;
   slot: number;

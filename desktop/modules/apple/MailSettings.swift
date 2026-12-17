@@ -31,6 +31,7 @@ struct MailSettings: View {
                 case 1:
                     Section("Inbox appearance") {
                         toggle("remoteImages","photo","Load remote images","Show sender logos and images when you open mail. Senders may be able to tell when you open a message.")
+                        toggle("senderIcons","person.crop.circle","Show sender icons","Show logos beside sender names in the inbox. Initials appear when remote images are off or a logo is unavailable.")
                         toggle("previews","text.alignleft","Show message previews","Include a short excerpt below each email’s subject.")
                     }
                 case 2: notifications

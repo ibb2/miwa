@@ -5,6 +5,8 @@ shape Account
   email: string
   slot: number
   contactPhotos: bool
+shape AccountPictures
+  data: string
 shape OnlineResults
   query: string
   account: string
@@ -93,6 +95,7 @@ component Miwa
   state showDone = false
   state remoteImages = true persist
   state previews = true persist
+  state senderIcons = false persist
   state autoAttachments = false persist
   state notify = false persist
   state badge = true persist
@@ -110,7 +113,8 @@ component Miwa
   state downloadTotal = 0
   state downloaded = 0
   state syncStatus = ""
-  resource boxData = mailbox(account, page, query, showDone, revision, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
+  resource boxData = mailbox(account, page, query, showDone, revision, senderIcons, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
+  resource pictures = accountPictures(boxData.accounts.map(a => a.slot)) as shape AccountPictures else empty()
   resource online = gmailSearch((page == "Inbox" ? query : ""), account, segment, boxData.accounts.filter(a => account == "" or a.email == account).map(a => a.slot)) as shape OnlineResults else empty()
   derive currentSearch = query != "" and page == "Inbox" and online.query == query and online.account == account
   derive ready = currentSearch and not pending(online) and not failed(online)
@@ -365,6 +369,7 @@ component Miwa
       changeItem("Clear cache", "", "")
       choose("")
       previews = true
+      senderIcons = false
       remoteImages = true
       autoAttachments = false
       notify = false
@@ -380,6 +385,8 @@ component Miwa
       autoAttachments = not autoAttachments
     else if op == "remoteImages"
       remoteImages = not remoteImages
+    else if op == "senderIcons"
+      senderIcons = not senderIcons
     else if op == "previews"
       previews = not previews
     else if op == "notify"
@@ -405,6 +412,8 @@ component Miwa
         gate=reviewing
         detail=(selected != "")
         readingTitle=(subjectHidden and selected != "" and detail.thread == selected ? detail.subject : "")
+        accountPictures=pictures.data
+        senderIcons=senderIcons
         photoAccounts=boxData.accounts.filter(a => a.contactPhotos).map(a => a.email).join("\n")
         accounts=boxData.accounts.map(a => a.email).join("\n")
         account=account
@@ -628,6 +637,8 @@ component Miwa
           miwa-list flex=1
             min-height=0
             threadRows=boxData.threadRows
+            senderIcons=senderIcons
+            remote=remoteImages
             nextSegment=(moreResults and not pending(boxData) ? segment + 1 : 0)
             previews=previews
             listContext=(account + "\n" + page + "\n" + query)

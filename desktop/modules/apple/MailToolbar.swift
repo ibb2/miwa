@@ -124,6 +124,8 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     private var props = [String:String]()
     private var search: NSSearchField?
     private var findMonitor: Any?
+    private var pictureTasks: [URLSessionDataTask] = []
+    private var profileImages: [String: NSImage] = [:]
     private var accounts: [String] { (props["accounts"] ?? "").split(separator: "\n").map(String.init) }
     private var detail: Bool { props["detail"] == "true" }
     private var gate: Bool { props["gate"] == "true" }
@@ -162,6 +164,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     func close() {
         if let menuItem { menuItem.menu?.removeItem(menuItem) }
         if let findMonitor { NSEvent.removeMonitor(findMonitor) }
+        pictureTasks.forEach { $0.cancel() }
         settings?.close()
         window?.toolbar = nil
     }
@@ -176,6 +179,9 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     func update(_ next: [String:String]) {
         let old = props
         props = next
+        if old["accountPictures"] != next["accountPictures"] {
+            loadAccountPictures()
+        }
         if old["readingTitle"] != next["readingTitle"] { updateTitle() }
         if let host = settings?.contentView as? NSHostingView<MailSettings> {
             host.rootView = MailSettings(props: props, events: events)
@@ -196,6 +202,28 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         if let search, old["account"] != next["account"] || old["query"] != next["query"] {
             let query = next["query"] ?? ""
             if search.stringValue != query { search.stringValue = query }
+        }
+    }
+
+    private func loadAccountPictures() {
+        pictureTasks.forEach { $0.cancel() }
+        let pictures = imageMap(props["accountPictures"])
+        profileImages.removeAll()
+        pictureTasks = pictures.compactMap { email, url in
+            SenderIconView.load(url) { [weak self] photo in
+                guard let self, imageMap(self.props["accountPictures"])[email] == url else { return }
+                let icon = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+                    NSBezierPath(ovalIn: rect).addClip()
+                    photo.draw(in: rect)
+                    return true
+                }
+                icon.accessibilityDescription = "Profile photo for " + email
+                self.profileImages[email] = icon
+                if let group = self.window?.toolbar?.items.first(where: { $0.itemIdentifier.rawValue == "accounts" }) as? NSToolbarItemGroup,
+                   let index = self.accounts.firstIndex(of: email), group.subitems.indices.contains(index + 1) {
+                    group.subitems[index + 1].image = icon
+                }
+            }
         }
     }
 
@@ -318,7 +346,8 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             if key == "accounts" {
                 let tray = NSImage(systemSymbolName: "tray.full", accessibilityDescription: "All inboxes")!
                 let icons = accounts.map { email in
-                    NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+                    if let photo = profileImages[email] { return photo }
+                    return NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
                         NSColor.controlAccentColor.setFill()
                         NSBezierPath(ovalIn: rect).fill()
                         let letter = String(email.prefix(1)).uppercased() as NSString

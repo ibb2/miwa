@@ -27,6 +27,24 @@ public final class NativeThreadRowView: NSView {
   private static var scrollSuppressUntil: TimeInterval = 0
   private static var unsuppressWork: DispatchWorkItem?
 
+  private var senderIcon: SenderIconView?
+
+  func updateIcon(initials: String?, logo: String) {
+    guard let initials else {
+      senderIcon?.cancel()
+      senderIcon?.removeFromSuperview()
+      senderIcon = nil
+      return
+    }
+    if senderIcon == nil {
+      let icon = SenderIconView(size: 30)
+      icon.setAccessibilityElement(false)
+      addSubview(icon)
+      senderIcon = icon
+    }
+    senderIcon?.update(initials: initials, source: logo)
+  }
+
   private let dotView = NSView()
   private let senderField = NativeThreadRowView.makeLabel(
     font: .systemFont(ofSize: 13), color: .labelColor, alignment: .left)
@@ -396,7 +414,11 @@ public final class NativeThreadRowView: NSView {
       height: 7
     )
 
-    let senderX = dotX + dotColumnWidth + gap
+    var senderX = dotX + dotColumnWidth + gap
+    if let icon = senderIcon {
+      icon.setFrameOrigin(NSPoint(x: senderX, y: (height - icon.frame.height) / 2))
+      senderX += icon.frame.width + gap
+    }
     let trailingX = width - outer - trailingWidth
     let subjectX = senderX + senderWidth + gap
     let subjectWidth = max(0, trailingX - gap - subjectX)
@@ -521,6 +543,7 @@ public final class NativeThreadRowView: NSView {
 
 private struct MailRow: Decodable {
   let id, sender, subject, snippet, date: String
+  let logo, initials: String?
   let count: Int
   let unread, done, pinned, attachment: Bool
 }
@@ -559,6 +582,8 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
   let table = InboxTableView()
   var rows: [MailRow] = []
   var previews = true
+  var senderIcons = false
+  var remote = false
   var send: ((String) -> Void)?
   var nextSegment = "0"
 
@@ -598,6 +623,7 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
     let item = rows[index]
     row.rowKey = item.id
     row.sender = item.sender
+    row.updateIcon(initials: senderIcons ? item.initials : nil, logo: remote ? item.logo ?? "" : "")
     row.subject = item.subject
     row.preview = item.snippet
     row.dateText = item.date
@@ -645,7 +671,11 @@ final class MailList: ExactNativeInstance {
     let next = props["threadRows"] ?? "[]"
     let context = props["listContext"] ?? ""
     let previews = props["previews"] == "true"
-    if next != payload || previews != source.previews {
+    let senderIcons = props["senderIcons"] == "true"
+    let remote = props["remote"] == "true"
+    if next != payload || previews != source.previews || senderIcons != source.senderIcons || remote != source.remote {
+      source.senderIcons = senderIcons
+      source.remote = remote
       if next != payload {
         source.rows = try JSONDecoder().decode([MailRow].self, from: Data(next.utf8))
         payload = next
