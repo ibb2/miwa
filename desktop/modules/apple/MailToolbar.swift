@@ -139,7 +139,6 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         window.toolbarStyle = .unified
         window.titlebarSeparatorStyle = .none
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = .windowBackgroundColor
         if let menu = NSApp.mainMenu?.items.first?.submenu, menuItem == nil {
             let entry = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
             entry.target = self
