@@ -1,3 +1,4 @@
+import { senderDecisions } from './mail/gatekeeper';
 import { oauth, OAuthError, type OAuthStore } from '@exact/oauth';
 import type { Database, Store } from './app.contract.d.ts';
 import {
@@ -712,11 +713,7 @@ export async function sync(
   a.total ??= pendingEmails(a, a.queue);
   const notices: string[] = [];
   if (!a.queue.length) return { notices, error: '' };
-  const blocked = new Set(
-    (await db.query("SELECT email FROM decisions WHERE status='blocked'")).rows.map(([email]) =>
-      String(email),
-    ),
-  );
+  const decisions = await senderDecisions(db);
   const batch = a.queue.slice(0, 8);
   const results = await mapWithConcurrency(batch, 2, async (id) => {
     try {
@@ -749,7 +746,11 @@ export async function sync(
     a.total += result.count - (a.emailCounts?.[result.id] ?? 1);
     if (a.emailCounts) delete a.emailCounts[result.id];
     const item = result.notice;
-    if (item && !a.initial && !item.from.some((email) => blocked.has(email)))
+    if (
+      item &&
+      !a.initial &&
+      !item.from.some((email) => decisions.status(a.email, email) === 'blocked')
+    )
       notices.push(item.sender + ' · ' + item.subject);
   }
   a.queue.splice(0, batch.length);
@@ -767,42 +768,34 @@ export async function sync(
 // would change the result set, and a new message must still reach Gatekeeper.
 export async function trashSender(
   db: Database,
-  list: Account[],
+  account: Account,
   store: OAuthStore,
   address: string,
   cutoff: number,
 ) {
-  if (
-    !/^[^\s<>@"]+@[^\s<>@"]+$/.test(address) ||
-    list.some((a) => a.email.toLowerCase() === address)
-  ) {
+  if (!/^[^\s<>@"]+@[^\s<>@"]+$/.test(address) || account.email.toLowerCase() === address) {
     throw Error('Choose a sender other than your own account.');
   }
-  const targets: { account: Account; id: string; threadId: string }[] = [];
-  for (const account of list) {
-    const request = client(account, store);
-    const q = encodeURIComponent('from:"' + address + '" before:' + Math.ceil(cutoff / 1000));
-    let token = '';
-    do {
-      const page = await request<{
-        messages?: { id: string; threadId: string }[];
-        nextPageToken?: string;
-      }>(
-        '/messages?maxResults=500&q=' +
-          q +
-          (token ? '&pageToken=' + encodeURIComponent(token) : ''),
-      );
-      for (const hit of page.messages ?? []) targets.push({ account, ...hit });
-      token = page.nextPageToken ?? '';
-    } while (token);
-  }
+  const targets: { id: string; threadId: string }[] = [];
+  const request = client(account, store);
+  const q = encodeURIComponent('from:"' + address + '" before:' + Math.ceil(cutoff / 1000));
+  let token = '';
+  do {
+    const page = await request<{
+      messages?: { id: string; threadId: string }[];
+      nextPageToken?: string;
+    }>(
+      '/messages?maxResults=500&q=' + q + (token ? '&pageToken=' + encodeURIComponent(token) : ''),
+    );
+    for (const hit of page.messages ?? []) targets.push(hit);
+    token = page.nextPageToken ?? '';
+  } while (token);
 
-  const changed = new Map<string, (typeof targets)[number]>();
+  const changed = new Set<string>();
   let failed = false;
   await mapWithConcurrency(targets, 3, async (target) => {
     if (failed) return;
-    const { account, id, threadId } = target;
-    const request = client(account, store);
+    const { id, threadId } = target;
     try {
       // Gmail's from: can match display names and aliases. Verify the actual
       // From header and move just this message, never the entire conversation.
@@ -817,7 +810,7 @@ export async function trashSender(
       )
         return;
       await request('/messages/' + id + '/trash', {});
-      changed.set(account.email + ':' + threadId, target);
+      changed.add(threadId);
     } catch (error) {
       if (!(error instanceof GmailError && error.status === 404)) failed = true;
     }
@@ -825,10 +818,11 @@ export async function trashSender(
 
   // Reconcile partial successes too. Keep other people's replies and avoid
   // downloading archived conversations that weren't cached in the first place.
-  for (const [key, { account, threadId }] of changed) {
+  for (const threadId of changed) {
+    const key = account.email + ':' + threadId;
     if (!(await db.query('SELECT id FROM threads WHERE id=?', [key])).rows.length) continue;
     try {
-      await download(db, account, client(account, store), threadId, false);
+      await download(db, account, request, threadId, false);
     } catch {
       const current = (await accounts(db)).find((a) => a.email === account.email);
       if (current) {

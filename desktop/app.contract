@@ -258,10 +258,10 @@ component Miwa
     else if op == "trashSender" and not busy
       trashingSender = value
       changeItem("Trash sender", value, "")
-    else if op == "approved" or op == "blocked"
+    else if op == "approved" or op == "blocked" or op == "blockAll" or op == "unblockAll"
       decide(value, op)
-  action decide(email: string, decision: string)
-    changeItem("decide", email, decision)
+  action decide(sender: string, decision: string)
+    changeItem("decide", sender, decision)
     selected = ""
   action ask(op: string, id: string)
     confirm = op
@@ -553,6 +553,7 @@ component Miwa
         miwa-gatekeeper flex=1
           min-height=0
           senderRows=boxData.senderRows
+          accountPictures=pictures.data
           remote=remoteImages
           trashingSender=trashingSender
           blocked=(page == "Blocked")

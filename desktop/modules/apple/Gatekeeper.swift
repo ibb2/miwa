@@ -1,31 +1,32 @@
 import SwiftUI
 
 private struct ReviewMessage: Decodable, Identifiable {
-    let thread, id, account, subject, date: String
+    let thread, id, subject, date: String
     var key: String { id + "\n" + thread }
 }
 
 private struct ReviewSender: Decodable, Identifiable {
-    let email, name, initials, logo: String
-    let blocked: Bool
+    let account, email, name, initials, logo: String
+    let blocked, globalBlock: Bool
     let reviews: [ReviewMessage]
-    var id: String { email }
+    var id: String { account + "\n" + email }
 }
 
 private struct ReviewIcon: NSViewRepresentable {
-    let sender: ReviewSender
-    let remote: Bool
+    let initials, source: String
+    let size: CGFloat
 
-    func makeNSView(context: Context) -> SenderIconView { SenderIconView() }
+    func makeNSView(context: Context) -> SenderIconView { SenderIconView(size: size) }
     func updateNSView(_ view: SenderIconView, context: Context) {
-        view.update(initials: sender.initials, source: remote ? sender.logo : "")
+        view.update(initials: initials, source: source)
     }
     static func dismantleNSView(_ view: SenderIconView, coordinator: ()) { view.cancel() }
 }
 
 private struct ReviewRow: View {
     let message: ReviewMessage
-    let manyAccounts, busy: Bool
+    let recipient: String?
+    let busy: Bool
     let send: (String) -> Void
     @State private var hovered = false
 
@@ -44,7 +45,7 @@ private struct ReviewRow: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(manyAccounts ? message.subject + " · " + message.account : message.subject)
+        .help(recipient.map { message.subject + " · " + $0 } ?? message.subject)
         .contextMenu {
             Button(role: .destructive) { send("trash:" + message.key) } label: {
                 Label("Move to Trash", systemImage: "trash")
@@ -55,6 +56,7 @@ private struct ReviewRow: View {
 
 private struct SenderCard: View {
     let sender: ReviewSender
+    let accountPicture: String
     let manyAccounts, busy, trashing, remote: Bool
     let send: (String) -> Void
     @State private var expanded = false
@@ -63,7 +65,7 @@ private struct SenderCard: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            ReviewIcon(sender: sender, remote: remote)
+            ReviewIcon(initials: sender.initials, source: remote ? sender.logo : "", size: 38)
                 .frame(width: 38, height: 38)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -79,13 +81,23 @@ private struct SenderCard: View {
                 if trashing {
                     SearchActivity(status: "Moving to Trash…")
                 } else {
-                    Button(sender.blocked ? "Unblock" : "Allow") { send("approved:" + sender.email) }
+                    Button(sender.blocked ? "Unblock" : "Allow") { send("approved:" + sender.id) }
                         .controlSize(.small)
                         .buttonStyle(.bordered)
                     Menu {
+                        Text(sender.account)
                         if !sender.blocked {
-                            Button { send("blocked:" + sender.email) } label: {
-                                Label("Block sender", systemImage: "nosign")
+                            Button { send("blocked:" + sender.id) } label: {
+                                Label("Block on this account", systemImage: "nosign")
+                            }
+                        }
+                        if sender.globalBlock && sender.blocked {
+                            Button { send("unblockAll:" + sender.id) } label: {
+                                Label("Unblock across all accounts", systemImage: "checkmark.shield")
+                            }
+                        } else {
+                            Button { send("blockAll:" + sender.id) } label: {
+                                Label("Block across all accounts", systemImage: "hand.raised")
                             }
                         }
                         Button(role: .destructive) { confirming = true } label: {
@@ -109,7 +121,7 @@ private struct SenderCard: View {
         VStack(alignment: .leading, spacing: 0) {
             header.padding(.horizontal, 8).padding(.bottom, 6)
             ForEach(sender.reviews.prefix(expanded ? sender.reviews.count : 2), id: \.key) { message in
-                ReviewRow(message: message, manyAccounts: manyAccounts, busy: busy, send: send)
+                ReviewRow(message: message, recipient: manyAccounts ? sender.account : nil, busy: busy, send: send)
             }
             if sender.reviews.count > 2 {
                 Button { expanded.toggle() } label: {
@@ -130,12 +142,20 @@ private struct SenderCard: View {
         .frame(height: expanded && sender.reviews.count > 2 ? nil : 150, alignment: .topLeading)
         .background(scheme == .dark ? Color.white.opacity(0.055) : Color.white,
                     in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .bottomTrailing) {
+            ReviewIcon(initials: String(sender.account.prefix(1)).uppercased(), source: accountPicture, size: 20)
+                .frame(width: 20, height: 20)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Received by " + sender.account)
+                .help("Received by " + sender.account)
+                .padding(.trailing, 18).padding(.bottom, 11)
+        }
         .shadow(color: .black.opacity(scheme == .dark ? 0 : 0.045), radius: 6, y: 2)
         .alert("Move all mail from this sender to Trash?", isPresented: $confirming) {
             Button("Cancel", role: .cancel) {}
-            Button("Move to Trash", role: .destructive) { send("trashSender:" + sender.email) }
+            Button("Move to Trash", role: .destructive) { send("trashSender:" + sender.id) }
         } message: {
-            Text("This moves all messages from \(sender.email) to Gmail Trash\(manyAccounts ? " across all connected accounts" : ""). This includes archived mail and messages you haven’t downloaded. " +
+            Text("This moves all messages from \(sender.email) to Gmail Trash in \(sender.account). This includes archived mail and messages you haven’t downloaded. " +
                  (sender.blocked ? "The sender will stay blocked." : "New mail from this address will appear in Gatekeeper again."))
         }
     }
@@ -143,6 +163,7 @@ private struct SenderCard: View {
 
 private struct Gatekeeper: View {
     let senders: [ReviewSender]
+    let pictures: [String: String]
     let props: [String: String]
     let send: (String) -> Void
     private let spacing: CGFloat = 14
@@ -169,8 +190,9 @@ private struct Gatekeeper: View {
                 let columns = [GridItem(.adaptive(minimum: 410), spacing: spacing, alignment: .top)]
                 LazyVGrid(columns: columns, spacing: spacing) {
                     ForEach(senders) { sender in
-                        SenderCard(sender: sender, manyAccounts: props["manyAccounts"] == "true",
-                                   busy: props["busy"] == "true", trashing: props["trashingSender"] == sender.email,
+                        SenderCard(sender: sender, accountPicture: pictures[sender.account] ?? "",
+                                   manyAccounts: props["manyAccounts"] == "true",
+                                   busy: props["busy"] == "true", trashing: props["trashingSender"] == sender.id,
                                    remote: props["remote"] == "true", send: send)
                             .frame(maxWidth: cardWidth)
                     }
@@ -201,6 +223,6 @@ final class GatekeeperView: ExactNativeInstance {
             senders = next.isEmpty ? [] : try JSONDecoder().decode([ReviewSender].self, from: Data(next.utf8))
             payload = next
         }
-        host.rootView = AnyView(Gatekeeper(senders: senders, props: props) { [events] in events.message($0) })
+        host.rootView = AnyView(Gatekeeper(senders: senders, pictures: imageMap(props["accountPictures"]), props: props) { [events] in events.message($0) })
     }
 }

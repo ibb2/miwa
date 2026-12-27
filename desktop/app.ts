@@ -21,6 +21,7 @@ import {
   type CachedThread,
   type Letter,
 } from './gmail';
+import { decideSender, senderDecisions, senderKey } from './mail/gatekeeper';
 import { compileSearch, indexThread } from './mail/search';
 import { messageFor } from './mail/async';
 
@@ -72,6 +73,9 @@ async function openDatabase(storage: Storage) {
       { sql: 'CREATE INDEX IF NOT EXISTS thread_order ON threads(received DESC,id)' },
       {
         sql: 'CREATE TABLE IF NOT EXISTS decisions(email TEXT PRIMARY KEY,status TEXT NOT NULL)',
+      },
+      {
+        sql: 'CREATE TABLE IF NOT EXISTS account_decisions(account TEXT NOT NULL,email TEXT NOT NULL,status TEXT NOT NULL,PRIMARY KEY(account,email))',
       },
     ]);
     return db;
@@ -162,12 +166,13 @@ function senderLogo(address: string) {
 type Review = {
   id: string;
   thread: string;
-  account: string;
   subject: string;
   sent: number;
   date: string;
 };
 type Sender = {
+  account: string;
+  globalBlock: boolean;
   email: string;
   name: string;
   initials: string;
@@ -207,12 +212,7 @@ const sources: Sources = {
         blockedCount: 0,
       };
       if (!list.length) return result;
-      const decisions = new Map(
-        (await db.query('SELECT email,status FROM decisions')).rows.map(([email, status]) => [
-          String(email),
-          String(status),
-        ]),
-      );
+      const decisions = await senderDecisions(db);
       const people = new Map<string, Sender>();
       const reviewing = page === 'Gatekeeper' || page === 'Blocked';
       const search = compileSearch(query);
@@ -265,7 +265,7 @@ const sources: Sources = {
         });
         if (search.needsText) {
           const missing = threads.filter(
-            (t) => (reviewing || !account || t.accountId === account) && !searchIndex.has(t.id),
+            (t) => (!account || t.accountId === account) && !searchIndex.has(t.id),
           );
           if (missing.length) {
             const fields = await db.query(
@@ -280,32 +280,31 @@ const sources: Sources = {
           }
         }
         for (const t of threads) {
+          if (account && account !== t.accountId) continue;
           const gmailMatch = remote.delete(t.id) && !(excludePinned && t.pinned);
           if (t.outsideInbox && (reviewing || (!query && !t.pinned))) continue;
           const match =
             search.matches(t, searchIndex.get(t.id)) ??
             (gmailMatch ? { score: 0, preview: '' } : undefined);
           for (const email of t.outsideInbox ? [] : t.from) {
-            const status = decisions.get(email);
+            const status = decisions.status(t.accountId, email);
             if (own.has(email) || status === 'approved') continue;
             const name = t.sender.toLowerCase().includes(email) ? nameOf(t.sender) : email;
-            const person = people.get(email) ?? {
+            const key = senderKey(t.accountId, email);
+            if (people.has(key) || (!status && t.receivedAt < (since.get(t.accountId) ?? 0)))
+              continue;
+            people.set(key, {
+              account: t.accountId,
+              globalBlock: decisions.globalBlock(email),
               email,
               name,
               initials: initials(name),
               reviews: [],
               blocked: status === 'blocked',
-            };
-            if (!people.has(email) && !status && t.receivedAt < (since.get(t.accountId) ?? 0))
-              continue;
-            people.set(email, person);
+            });
           }
           if (!reviewing) {
-            if (
-              (account && account !== t.accountId) ||
-              t.from.some((f) => decisions.get(f) === 'blocked')
-            )
-              continue;
+            if (t.from.some((f) => decisions.status(t.accountId, f) === 'blocked')) continue;
             if (!showDone && t.done) {
               result.hiddenDone = true;
               continue;
@@ -327,7 +326,9 @@ const sources: Sources = {
       if (reviewing) {
         const cards = senders.filter((s) => s.blocked === (page === 'Blocked'));
         const candidates = rows.filter((t) =>
-          t.from.some((email) => people.get(email)?.blocked === (page === 'Blocked')),
+          t.from.some(
+            (email) => people.get(senderKey(t.accountId, email))?.blocked === (page === 'Blocked'),
+          ),
         );
         // Only project the preview fields. HTML and attachments stay in SQLite.
         for (let i = 0; i < candidates.length; i += 40) {
@@ -340,9 +341,10 @@ const sources: Sources = {
             batch.map((t) => t.id),
           );
           for (const [key, id, from, time, rawSender] of previews.rows) {
-            const card = people.get(String(from));
             const thread = lookup.get(String(key));
-            if (!card || !thread || card.blocked !== (page === 'Blocked')) continue;
+            if (!thread) continue;
+            const card = people.get(senderKey(thread.accountId, String(from)));
+            if (!card || card.blocked !== (page === 'Blocked')) continue;
             const sent = Number(time);
             if (card.name === card.email && rawSender) {
               card.name = nameOf(String(rawSender));
@@ -351,7 +353,6 @@ const sources: Sources = {
             card.reviews.push({
               thread: thread.id,
               id: String(id),
-              account: thread.accountId,
               subject: thread.subject,
               sent,
               date: stamp(sent),
@@ -370,7 +371,7 @@ const sources: Sources = {
           if (
             !t ||
             !selected.some((a) => a.email === t.accountId) ||
-            t.from.some((f) => decisions.get(f) === 'blocked')
+            t.from.some((f) => decisions.status(t.accountId, f) === 'blocked')
           )
             continue;
           uncached.add(id);
@@ -564,6 +565,7 @@ const sources: Sources = {
             { sql: 'DELETE FROM files' },
             { sql: 'DELETE FROM threads' },
             { sql: 'DELETE FROM decisions' },
+            { sql: 'DELETE FROM account_decisions' },
           ]);
           for (const a of list)
             await saveAccount(db, {
@@ -626,14 +628,17 @@ const sources: Sources = {
           break;
         }
         case 'Trash sender':
-          await trashSender(db, list, sessions, id, now);
+        case 'decide': {
+          const [account, email, extra] = id.split('\n');
+          const recipient = list.find((a) => a.email === account);
+          if (!recipient || !email || extra !== undefined)
+            throw Error('Invalid sender or account.');
+          if (list.some((a) => a.email === email))
+            throw Error('Choose a sender other than your own account.');
+          if (op === 'Trash sender') await trashSender(db, recipient, sessions, email, now);
+          else await decideSender(db, account, email, value);
           break;
-        case 'decide':
-          await db.execute('INSERT OR REPLACE INTO decisions(email,status) VALUES(?,?)', [
-            id,
-            value,
-          ]);
-          break;
+        }
         case 'pin':
         case 'done':
           await db.execute(

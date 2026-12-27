@@ -157,7 +157,7 @@ private struct ContactButton: View {
                         if contact.kind == "from" {
                             Button("Block Sender", systemImage: "hand.raised") {
                                 showing = false
-                                events.message("block:" + email.lowercased())
+                                events.message("block:" + account + "\n" + email.lowercased())
                             }.disabled(busy).foregroundStyle(.red)
                         }
                     }.font(.system(size: 12)).foregroundStyle(.secondary).padding(14)
