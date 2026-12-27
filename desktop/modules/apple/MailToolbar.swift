@@ -285,7 +285,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             case "accounts" where previous["account"] != props["account"]:
                 (item as? NSToolbarItemGroup)?.selectedIndex = accountIndex
             case "showDone" where previous["showDone"] != props["showDone"]:
-                (item.view as? NSSwitch)?.state = props["showDone"] == "true" ? .on : .off
+                updateShowDone(item)
             case "gate" where previous["pending"] != props["pending"]:
                 updateGateButton(item)
             default: break
@@ -310,6 +310,17 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
     private func configureProgress(_ ring: DownloadRing) {
         ring.update(completed: Int(props["downloaded"] ?? "") ?? 0,
                     total: Int(props["downloadTotal"] ?? "") ?? 0)
+    }
+
+    private func updateShowDone(_ item: NSToolbarItem) {
+        let active = props["showDone"] == "true"
+        item.toolTip = active ? "Hide Done" : "Show Done"
+        if #available(macOS 26, *) {
+            item.style = active ? .prominent : .plain
+        } else {
+            item.image = NSImage(systemSymbolName: active ? "checkmark.circle.fill" : "checkmark",
+                                 accessibilityDescription: item.toolTip)
+        }
     }
 
     private func updateGateButton(_ item: NSToolbarItem) {
@@ -350,9 +361,8 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             keys.append("trash")
         }
         if !detail {
-            if !gate { keys += ["showDone", "space"] }
             keys += ["search", "space"]
-            if !gate { keys += ["gate", "space"] }
+            if !gate { keys += ["showDone", "space", "gate", "space"] }
             keys.append("compose")
         }
         return keys.map { $0 == "flex" ? .flexibleSpace : $0 == "space" ? .space : .init($0) }
@@ -364,7 +374,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         let selection = focused?.selectedRange
         search = nil
         let name = gate ? (detail ? "MiwaGatekeeperMessageToolbar" : "MiwaGatekeeperToolbarV3")
-                        : (detail ? "MiwaMessageToolbarV3" : "MiwaSearchInboxToolbarV5")
+                        : (detail ? "MiwaMessageToolbarV3" : "MiwaSearchInboxToolbarV6")
         let bar = NSToolbar(identifier: name)
         bar.delegate = self
         bar.displayMode = .iconOnly
@@ -435,20 +445,6 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             return item
         }
         let item = NSToolbarItem(itemIdentifier: id)
-        if key == "showDone" {
-            item.label = "Show Done"
-            item.toolTip = item.label
-            let toggle = NSSwitch()
-            toggle.state = props["showDone"] == "true" ? .on : .off
-            toggle.controlSize = .small
-            toggle.target = self
-            toggle.action = #selector(toggleDone)
-            toggle.setAccessibilityLabel(item.label)
-            toggle.toolTip = item.label
-            item.view = toggle
-            item.isBordered = false
-            return item
-        }
         if key == "progress" {
             let ring = DownloadRing()
             configureProgress(ring)
@@ -459,6 +455,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         }
         let controls = [
             "back": (gate && detail ? "Back to senders" : "Back to inbox", "chevron.left"),
+            "showDone": ("Show Done", "checkmark"),
             "gate": ("Gatekeeper","checkmark.shield"), "compose": ("New email","square.and.pencil"),
             "reply": ("Reply","arrowshape.turn.up.left"), "replyAll": ("Reply All","arrowshape.turn.up.left.2"),
             "forward": ("Forward","arrowshape.turn.up.right"), "archive": ("Archive","archivebox"),
@@ -477,7 +474,11 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         item.action = #selector(press)
         item.autovalidates = false
         item.isEnabled = !detail || key == "back" || !busy
-        if key == "gate" {
+        if key == "showDone" {
+            item.isBordered = true
+            item.action = #selector(toggleDone)
+            updateShowDone(item)
+        } else if key == "gate" {
             item.isBordered = false
             updateGateButton(item)
         }
