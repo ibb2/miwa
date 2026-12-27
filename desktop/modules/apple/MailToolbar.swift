@@ -440,7 +440,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             field.action = #selector(searchChanged(_:))
             field.sendsWholeSearchString = false
             field.sendsSearchStringImmediately = false
-            field.toolTip = "Search mail (⌘F) · from: · subject: · body: · filename: · is:unread · has:attachment"
+            field.toolTip = "Search downloaded mail (⌘F) · from: · subject: · body: · filename: · is:unread · has:attachment"
             search = field
             return item
         }

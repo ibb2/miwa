@@ -64,16 +64,6 @@ final class MailTabs: ExactNativeInstance {
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer()
-            if let status = p["searchStatus"], !status.isEmpty {
-                SearchActivity(status: status)
-            } else if p["searchFailed"] == "true" {
-                Button { [events] in events.message("retry") } label: {
-                    Label("Retry Gmail search", systemImage: "arrow.clockwise")
-                }
-                .buttonStyle(.borderless)
-                .font(.system(size: 12, weight: .medium))
-                .help("Some Gmail results are unavailable")
-            }
         }.padding(.leading, 26).padding(.trailing, 10))
     }
 }
@@ -105,13 +95,7 @@ private struct ContactButton: View {
 
     private func search(_ email: String) {
         showing = false
-        var target = URLComponents()
-        target.scheme = "https"
-        target.host = "mail.google.com"
-        target.path = "/mail/u/"
-        target.queryItems = [URLQueryItem(name: "authuser", value: account)]
-        target.fragment = "search/from:" + email
-        if let url = target.url { NSWorkspace.shared.open(url) }
+        events.message("searchFrom:" + email)
     }
 
     var body: some View {

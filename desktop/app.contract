@@ -7,12 +7,6 @@ shape Account
   contactPhotos: bool
 shape AccountPictures
   data: string
-shape OnlineResults
-  query: string
-  account: string
-  revision: number
-  more: bool
-  incomplete: bool
 shape Mailbox
   hasMail: bool
   needsDownload: bool
@@ -79,10 +73,6 @@ component Miwa
   state page = "Inbox"
   state account = ""
   state query = ""
-  state segment = 0
-  state revision = 0
-  state opening = ""
-  state waiting = ""
   state markRead = false
   state readDue = false
   state selected = ""
@@ -114,16 +104,8 @@ component Miwa
   state downloadTotal = 0
   state downloaded = 0
   state syncStatus = ""
-  resource boxData = mailbox(account, page, query, showDone, revision, senderIcons, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
+  resource boxData = mailbox(account, page, query, showDone, senderIcons, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
   resource pictures = accountPictures(boxData.accounts.map(a => a.slot)) as shape AccountPictures else empty()
-  resource online = gmailSearch((page == "Inbox" ? query : ""), account, segment, boxData.accounts.filter(a => account == "" or a.email == account).map(a => a.slot)) as shape OnlineResults else empty()
-  derive currentSearch = query != "" and page == "Inbox" and online.query == query and online.account == account
-  derive ready = currentSearch and not pending(online) and not failed(online)
-  derive moreResults = ready and online.more and revision == online.revision
-  derive searching = page == "Inbox" and query != "" and (pending(online) or (ready and revision != online.revision) or (boxData.total == 0 and (moreResults or pending(boxData))))
-  derive openingResult = opening != "" or waiting != ""
-  derive searchFailed = query != "" and page == "Inbox" and (failed(online) or (currentSearch and online.incomplete))
-  derive searchStatus = openingResult ? "Opening conversation…" : searching ? "Searching Gmail…" : ""
   resource detail = conversation(selected, messageId, clock.formatLocale, clock.timeZone) as shape Detail else empty()
   resource portraits = portraits((remoteImages and selected == detail.thread ? selected : ""), detail.messages.map(m => m.address).join("\n"), boxData.accounts.filter(a => a.contactPhotos).map(a => a.slot)) as shape InlineImages else empty()
   resource inlineData = inlineImages((detail.needsInline and detail.thread == selected ? selected : ""), messageId, boxData.accounts.map(a => a.slot)) as shape InlineImages else empty()
@@ -149,35 +131,11 @@ component Miwa
     every(60000, sync)
   task download when syncing
     every(350, sync)
-  task openResult when waiting != "" and not busy
-    after(1, fetchResult)
-  action fetchResult
-    if not busy and waiting != ""
-      let key = waiting
-      changeItem("fetch", key, "")
-      opening = key
-      waiting = ""
-  task mergeResults when ready and revision != online.revision
-    after(1, mergeSearch)
-  action mergeSearch
-    revision = online.revision
-  task fillResults when moreResults and not pending(boxData) and boxData.total < 15 and selected == ""
-    after(150, nextResults)
-  action nextResults
-    if moreResults
-      segment = segment + 1
-  action retrySearch
-    segment = 0
-    refresh online
   action sync
-    if not busy and waiting == "" and not (readingUnread and readDue) and (syncing or boxData.accounts.length > 0)
+    if not busy and not (readingUnread and readDue) and (syncing or boxData.accounts.length > 0)
       send changed = update((syncing and downloadTotal > 0 ? "continue" : "sync"), "", "", clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
   action finish
     trashingSender = ""
-    if opening != ""
-      if problem == ""
-        displayThread(opening, "")
-      opening = ""
     if closing and problem == ""
       selected = ""
       messageId = ""
@@ -206,10 +164,6 @@ component Miwa
   action navigateTo(p: string)
     page = p
     selected = ""
-    waiting = ""
-    opening = ""
-    revision = 0
-    segment = 0
     query = ""
     messageId = ""
     confirm = ""
@@ -218,10 +172,6 @@ component Miwa
     navigateTo("Inbox")
   action searchFor(q: string)
     if q != query
-      waiting = ""
-      opening = ""
-      revision = 0
-      segment = 0
       query = q
   action changeItem(op: string, id: string, value: string)
     if not busy
@@ -231,11 +181,7 @@ component Miwa
   action toggleDone
     showDone = not showDone
   action openThread(id: string, unread: bool, mid: string)
-    waiting = ""
-    opening = ""
     markRead = unread
-    displayThread(id, mid)
-  action displayThread(id: string, mid: string)
     readDue = false
     messageId = mid
     selected = id
@@ -292,33 +238,15 @@ component Miwa
       send composed = composeEmail(subject=`Fwd: ${detail.subject}`, body=m.quote)
     else
       send composed = composeEmail(to=(kind == "Reply" ? m.reply : m.all), subject=`Re: ${detail.subject}`, body=m.quote)
-  action tabEvent(tab: string)
-    if tab == "retry"
-      retrySearch()
-    else
-      selectTab(tab)
   action selectTab(tab: string)
     if page != tab
-      waiting = ""
-      opening = ""
-      revision = 0
-      segment = 0
       page = tab
   action rowEvent(event: string)
     let split = event.indexOf(":")
     let op = event.slice(0, split)
     let id = event.slice(split + 1)
     if split < 0
-      tabEvent(event)
-    else if op == "next"
-      nextResults()
-    else if id.startsWith("remote:")
-      if op == "open" or op == "openUnread"
-        opening = ""
-        waiting = id.slice(7)
-        markRead = op == "openUnread"
-      else
-        changeItem(op, id.slice(7), "")
+      selectTab(event)
     else if op == "open" or op == "openUnread"
       openThread(id, op == "openUnread", "")
     else
@@ -330,9 +258,16 @@ component Miwa
     folded = folded.includes(id) ? folded.filter(x => x != id) : folded.concat([id])
   action showAddresses(id: string)
     addresses = addresses == id ? "" : id
-  action contactAction(id: string, op: string)
+  action contactAction(id: string, recipient: string, op: string)
     if op == "details"
       showAddresses(id)
+    else if op.startsWith("searchFrom:")
+      account = recipient
+      page = "Inbox"
+      selected = ""
+      messageId = ""
+      confirm = ""
+      query = "from:" + op.slice(11)
     else if op.startsWith("composeTo:")
       send composed = composeEmail(to=[op.slice(10)], subject="", body="")
     else if op.startsWith("block:") and not busy
@@ -520,7 +455,7 @@ component Miwa
                           account=m.account
                           expanded=(addresses == m.id)
                           busy=busy
-                          message=contactAction(m.id)
+                          message=contactAction(m.id, m.account)
                         if addresses == m.id
                           text `from    ${m.sender}\nto        ${m.recipients}\n${m.details}` font-size=11
                       text m.date font-size=11 opacity=0.65
@@ -584,25 +519,17 @@ component Miwa
                 pinned=boxData.pins
                 message=selectTab
           column flex=1 align-items="center" justify-content="center"
-            if searchStatus != ""
+            if query != "" and pending(boxData)
               miwa-empty width=460
                 height=330
                 symbol="magnifyingglass"
-                heading=searchStatus
+                heading="Searching downloaded mail…"
                 searching=true
-            else if searchFailed
-              miwa-empty width=460
-                height=330
-                symbol="exclamationmark.triangle"
-                heading="No local matches"
-                caption="Gmail couldn’t finish searching. Try again to check mail that isn’t on this Mac."
-                button="Retry search"
-                press=retrySearch
             else if query != ""
               miwa-empty width=460
                 height=330
                 symbol="magnifyingglass"
-                heading="No matches"
+                heading="No matches in downloaded mail"
                 caption="Try a sender, a quoted phrase, or a filter like has:attachment."
                 button="Clear search"
                 press=searchFor("")
@@ -660,13 +587,10 @@ component Miwa
             page=page
             inbox=boxData.inbox
             pinned=boxData.pins
-            searchStatus=searchStatus
-            searchFailed=searchFailed
             min-height=0
             threadRows=boxData.threadRows
             senderIcons=senderIcons
             remote=remoteImages
-            nextSegment=(moreResults and not pending(boxData) ? segment + 1 : 0)
             previews=previews
             listContext=(account + "\n" + page + "\n" + query)
             message=rowEvent

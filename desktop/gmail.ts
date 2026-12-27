@@ -158,7 +158,6 @@ export async function contactPortraits(slot: number, store: OAuthStore, addresse
 
 export async function disconnect(db: Database, store: Store, a: Account) {
   await providers[a.slot].signOut(store);
-  activeSearch = undefined;
   searchIndex.clear();
   await db.transaction([
     {
@@ -288,7 +287,6 @@ export async function fileBytes(db: Database, thread: string, request: Request, 
   return decodePart(await partData(request, file));
 }
 export async function removeThread(db: Database, id: string) {
-  activeSearch?.matches.delete(id);
   searchIndex.delete(id);
   await db.transaction([
     { sql: 'DELETE FROM files WHERE thread=?', params: [id] },
@@ -404,148 +402,6 @@ export async function loadInlineImages(request: Request, messages: Letter[]) {
   }
   return images;
 }
-type Hit = { id: string; snippet?: string };
-type SearchPage = { threads?: Hit[]; nextPageToken?: string };
-type Cursor = { failed?: boolean; account: Account; pending: Hit[]; token?: string };
-type SearchState = {
-  cursors: Cursor[];
-  matches: Map<string, CachedThread | null>;
-  key: string;
-};
-
-// Keep previews for the current query only. A revision lets the mailbox render
-// local results independently while Gmail is still fetching the next page.
-let activeSearch: SearchState | undefined;
-let searchRevision = 0;
-
-export function gmailMatches(account: string, query: string, revision: number) {
-  return new Map(
-    revision && activeSearch?.key === JSON.stringify([account, query])
-      ? activeSearch.matches
-      : undefined,
-  );
-}
-
-export async function searchGmail(
-  db: Database,
-  store: OAuthStore,
-  account: string,
-  query: string,
-  segment: number,
-) {
-  const result = { account, query, revision: 0, more: false, incomplete: false };
-  // Preserve Gmail operators and quoted phrases. Pins exist only on this Mac.
-  let pinned = false;
-  const q = query
-    .replace(
-      /"[^"]*"|(^|\s)(-?)(sender:|attachment:|body:|is:pinned\b)/gi,
-      (token, space, minus, operator) => {
-        if (!operator) return token;
-        switch (operator.toLowerCase()) {
-          case 'is:pinned':
-            if (!minus) pinned = true;
-            return space;
-          case 'sender:':
-            return space + minus + 'from:';
-          case 'attachment:':
-            return space + minus + 'filename:';
-          default:
-            return space + minus;
-        }
-      },
-    )
-    .trim();
-  if (pinned || !query.trim()) {
-    activeSearch = undefined;
-    return result;
-  }
-  const key = JSON.stringify([account, query]);
-  if (!segment || activeSearch?.key !== key) {
-    const state: SearchState = { key, matches: new Map(), cursors: [] };
-    activeSearch = state;
-    state.cursors = (await accounts(db))
-      .filter((a) => !account || a.email === account)
-      .map((account) => ({ account, pending: [], token: '' }));
-    if (activeSearch !== state) return result;
-  }
-  const state = activeSearch;
-  await mapWithConcurrency(state.cursors, 2, async (cursor) => {
-    if (cursor.failed || state !== activeSearch) return;
-    const a = cursor.account;
-    const request = client(a, store);
-    try {
-      if (!cursor.pending.length && cursor.token !== undefined) {
-        const page = await request<SearchPage>(
-          '/threads?maxResults=100&fields=resultSizeEstimate,nextPageToken,threads(id,snippet)&q=' +
-            encodeURIComponent(q) +
-            (cursor.token ? '&pageToken=' + encodeURIComponent(cursor.token) : ''),
-        );
-        cursor.token = page.nextPageToken;
-        cursor.pending = page.threads ?? [];
-      }
-      if (!cursor.pending.length || state !== activeSearch) return;
-      const ids = cursor.pending.map((hit) => a.email + ':' + hit.id);
-      const cached = new Set(
-        (
-          await db.query(
-            'SELECT id FROM threads WHERE id IN (' + ids.map(() => '?').join(',') + ')',
-            ids,
-          )
-        ).rows.map(([id]) => String(id)),
-      );
-      const missing: Hit[] = [];
-      while (cursor.pending.length && missing.length < (segment ? 20 : 8)) {
-        const hit = cursor.pending.shift()!;
-        const id = a.email + ':' + hit.id;
-        if (cached.has(id)) state.matches.set(id, null);
-        else if (!state.matches.has(id)) missing.push(hit);
-      }
-      await mapWithConcurrency(missing, 4, async (hit) => {
-        if (activeSearch !== state || cursor.failed) return;
-        try {
-          const thread = await request<{ messages: Message[] }>(
-            '/threads/' + hit.id + '?format=metadata&metadataHeaders=Subject&metadataHeaders=From',
-          );
-          const messages = thread.messages.filter(visibleMessage);
-          const latest = messages.at(-1);
-          if (!latest) return;
-          const id = a.email + ':' + hit.id;
-          const from = messages.flatMap((m) =>
-            parseAddresses(m.id, m.payload?.headers ?? []).flatMap((addr) =>
-              addr.kind === 'from' && addr.address ? [addr.address.toLowerCase()] : [],
-            ),
-          );
-          state.matches.set(id, {
-            id,
-            accountId: a.email,
-            threadId: hit.id,
-            from,
-            subject: header(messages[0].payload?.headers, 'Subject') || '(No subject)',
-            sender: header(latest.payload?.headers, 'From'),
-            snippet: stripHtml(hit.snippet || latest.snippet || ''),
-            preview: '',
-            receivedAt: Number(latest.internalDate),
-            unread: messages.some((m) => m.labelIds?.includes('UNREAD')),
-            done: false,
-            pinned: false,
-            messageCount: messages.length,
-            hasAttachments: /(^|\s)(has:attachment|filename:)/i.test(q),
-            category: mailCategoryForLabels(latest.labelIds ?? []),
-          });
-        } catch (error) {
-          if (!(error instanceof GmailError && error.status === 404)) cursor.failed = true;
-        }
-      });
-    } catch {
-      cursor.failed = true;
-    }
-  });
-  result.revision = ++searchRevision;
-  result.incomplete = state.cursors.some((c) => c.failed);
-  result.more = state.cursors.some((c) => !c.failed && (c.pending.length || c.token !== undefined));
-  return result;
-}
-
 function visibleMessage(m: Message) {
   return !m.labelIds?.some((l) => l === 'SPAM' || l === 'TRASH');
 }
@@ -556,7 +412,6 @@ export async function download(
   request: Request,
   threadId: string,
   autoAttachments: boolean,
-  fromSearch = false,
 ) {
   const id = a.email + ':' + threadId;
   let messages: Message[];
@@ -574,13 +429,12 @@ export async function download(
   const keep =
     outsideInbox &&
     messages.length &&
-    (fromSearch ||
-      (
-        await db.query(
-          "SELECT id FROM threads WHERE id=? AND json_extract(summary,'$.outsideInbox')=1",
-          [id],
-        )
-      ).rows.length);
+    (
+      await db.query(
+        "SELECT id FROM threads WHERE id=? AND json_extract(summary,'$.outsideInbox')=1",
+        [id],
+      )
+    ).rows.length;
   const latest = keep ? messages.at(-1) : inbox.at(-1);
   if (!latest) {
     await removeThread(db, id);
