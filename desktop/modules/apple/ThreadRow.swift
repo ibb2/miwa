@@ -571,7 +571,8 @@ private final class InboxTableView: NSTableView {
     guard let hit = super.hitTest(point) else { return nil }
     if hit is NSButton { return hit }
     let index = row(at: convert(point, from: superview))
-    guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: false),
+    // Only mail rows need custom click routing. Let SwiftUI handle the category buttons.
+    guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: false) as? NativeThreadRowView,
       let parent = cell.superview else { return hit }
     return cell.hitTest(parent.convert(point, from: superview)) as? NSButton ?? self
   }
@@ -580,6 +581,7 @@ private final class InboxTableView: NSTableView {
 private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
   private static let cellID = NSUserInterfaceItemIdentifier("mail")
   let table = InboxTableView()
+  let tabs: MailTabs
   var rows: [MailRow] = []
   var previews = true
   var senderIcons = false
@@ -593,7 +595,8 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
     DispatchQueue.main.async { [weak self] in self?.send?("next:") }
   }
 
-  override init() {
+  init(tabs: MailTabs) {
+    self.tabs = tabs
     super.init()
     table.headerView = nil
     table.style = .plain
@@ -601,7 +604,7 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
     table.intercellSpacing = .zero
     table.backgroundColor = .clear
     table.selectionHighlightStyle = .none
-    table.rowHeight = 58
+    table.rowHeight = 42
     table.usesAutomaticRowHeights = false
     table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
     let column = NSTableColumn(identifier: Self.cellID)
@@ -611,11 +614,13 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
     table.dataSource = self
   }
 
-  func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+  func numberOfRows(in tableView: NSTableView) -> Int { rows.count + 1 }
 
   func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
-  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
+  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row tableRow: Int) -> NSView? {
+    if tableRow == 0 { return tabs.view }
+    let index = tableRow - 1
     let row = tableView.makeView(withIdentifier: Self.cellID, owner: nil) as? NativeThreadRowView
       ?? NativeThreadRowView(frame: .zero)
     row.identifier = Self.cellID
@@ -649,18 +654,19 @@ private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDeleg
 
 final class MailList: ExactNativeInstance {
   private let scroll = NSScrollView()
-  private let source = MailTable()
+  private let source: MailTable
   private var payload = ""
   private var listContext = ""
   override var view: NSView { scroll }
 
   init(_ props: [String:String], _ events: ExactNativeEvents) throws {
+    source = MailTable(tabs: MailTabs(props, events))
     super.init(events: events)
     scroll.drawsBackground = false
     scroll.hasVerticalScroller = true
     scroll.autohidesScrollers = true
     scroll.automaticallyAdjustsContentInsets = false
-    scroll.contentInsets = NSEdgeInsets(top: 0, left: 18, bottom: 20, right: 18)
+    scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 20, right: 0)
     source.table.autoresizingMask = [.width]
     scroll.documentView = source.table
     source.send = { events.message($0) }
@@ -668,6 +674,7 @@ final class MailList: ExactNativeInstance {
   }
 
   override func setProps(_ props: [String:String]) throws {
+    source.tabs.setProps(props)
     let next = props["threadRows"] ?? "[]"
     let context = props["listContext"] ?? ""
     let previews = props["previews"] == "true"
@@ -689,6 +696,6 @@ final class MailList: ExactNativeInstance {
       if !source.rows.isEmpty { source.table.scrollRowToVisible(0) }
     }
     let visible = source.table.rows(in: source.table.visibleRect)
-    if visible.length > 0 { source.requestNextIfNeeded(NSMaxRange(visible) - 1) }
+    if NSMaxRange(visible) > 1 { source.requestNextIfNeeded(NSMaxRange(visible) - 2) }
   }
 }

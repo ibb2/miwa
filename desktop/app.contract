@@ -308,7 +308,9 @@ component Miwa
     let split = event.indexOf(":")
     let op = event.slice(0, split)
     let id = event.slice(split + 1)
-    if op == "next"
+    if split < 0
+      tabEvent(event)
+    else if op == "next"
       nextResults()
     else if id.startsWith("remote:")
       if op == "open" or op == "openUnread"
@@ -565,9 +567,16 @@ component Miwa
             busy=busy
             testId="connect"
       else if boxData.total == 0
-        column flex=1 padding="8px 18px 20px"
+        column flex=1 padding="0 18px 20px"
           if boxData.hasMail
-            miwa-tabs height=58 page=page inbox=boxData.inbox pinned=boxData.pins message=selectTab
+            column align-items="center"
+              miwa-tabs width="100%"
+                max-width=1320
+                height=42
+                page=page
+                inbox=boxData.inbox
+                pinned=boxData.pins
+                message=selectTab
           column flex=1 align-items="center" justify-content="center"
             if searchStatus != ""
               miwa-empty width=460
@@ -638,16 +647,15 @@ component Miwa
                 heading="You’re all caught up"
                 caption="New mail will appear here."
       else
-        column flex=1 min-height=0 padding-top=8
-          column padding="0 18px"
-            miwa-tabs height=58
-              page=page
-              inbox=boxData.inbox
-              pinned=boxData.pins
-              searchStatus=searchStatus
-              searchFailed=searchFailed
-              message=tabEvent
+        column flex=1 min-height=0 align-items="center" padding="0 18px"
           miwa-list flex=1
+            width="100%"
+            max-width=1320
+            page=page
+            inbox=boxData.inbox
+            pinned=boxData.pins
+            searchStatus=searchStatus
+            searchFailed=searchFailed
             min-height=0
             threadRows=boxData.threadRows
             senderIcons=senderIcons

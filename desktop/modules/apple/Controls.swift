@@ -63,7 +63,7 @@ final class MailTabs: ExactNativeInstance {
                 .font(.system(size: 12, weight: .medium))
                 .help("Some Gmail results are unavailable")
             }
-        })
+        }.padding(.leading, 26).padding(.trailing, 10))
     }
 }
 
