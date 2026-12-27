@@ -381,7 +381,7 @@ const sources: Sources = {
         if (query)
           rows.sort((a, b) => scores.get(b.id)! - scores.get(a.id)! || b.receivedAt - a.receivedAt);
         const pins = rows.filter((t) => t.pinned);
-        result.inbox = rows.length;
+        result.inbox = rows.reduce((count, thread) => count + (thread.unread ? 1 : 0), 0);
         result.pins = pins.length;
         const displayed = page === 'Pinned' ? pins : rows;
         result.total = displayed.length;

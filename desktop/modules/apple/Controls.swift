@@ -44,6 +44,8 @@ final class MailTabs: ExactNativeInstance {
             ForEach(["Inbox", "Pinned"], id: \.self) { [events] name in
                 let count = Int(p[name.lowercased()] ?? "") ?? 0
                 let label = name + "  " + count.formatted()
+                let unit = count == 1 ? "conversation" : "conversations"
+                let description = name == "Inbox" ? "unread \(unit)" : unit
                 let selected = name == p["page"]
                 Button(label) { events.message(name) }
                     .buttonStyle(.plain)
@@ -58,7 +60,7 @@ final class MailTabs: ExactNativeInstance {
                                 .allowsHitTesting(false)
                         }
                     }
-                    .accessibilityLabel("\(name), \(count) \(count == 1 ? "email" : "emails")")
+                    .accessibilityLabel("\(name), \(count) \(description)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Spacer()
