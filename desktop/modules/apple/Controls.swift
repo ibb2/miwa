@@ -49,6 +49,15 @@ final class MailTabs: ExactNativeInstance {
                     .buttonStyle(.plain)
                     .font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Color.primary : Color.secondary)
+                    .overlay(alignment: .bottom) {
+                        if selected {
+                            Capsule()
+                                .fill(Color.accentColor)
+                                .frame(height: 2)
+                                .offset(y: 6)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .accessibilityLabel("\(name), \(count) \(count == 1 ? "email" : "emails")")
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
