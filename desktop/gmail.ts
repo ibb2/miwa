@@ -1,6 +1,6 @@
 import { senderDecisions } from './mail/gatekeeper';
-import { oauth, OAuthError, type OAuthStore } from '@exact/oauth';
-import type { Database, Store } from './app.contract.d.ts';
+import { oauth, OAuthError, type OAuthStore } from './vendor/oauth';
+import type { Database, Store } from './mail/runtime';
 import {
   collectLeafParts,
   contentId,
@@ -182,7 +182,7 @@ class GmailError extends Error {
     );
   }
 }
-// Exact can release the store while SQLite or Gmail is in flight. Keep only
+// Cache session reads while a batch is in flight. Keep only
 // this update's sessions, and use the live store under the OAuth refresh lock.
 export function batchSessions(store: OAuthStore, slots: number[]): OAuthStore {
   const sessions = new Map<string, string | null>();
@@ -233,7 +233,7 @@ export function client(a: Account, store: OAuthStore) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
           }
-        : { exactTimeout: 30000 },
+        : {},
     );
     if (!response.ok) throw new GmailError(response.status, a.email);
     return (await response.json()) as T;
@@ -477,7 +477,7 @@ export async function download(
     [
       id,
       a.email,
-      BigInt(summary.receivedAt),
+      summary.receivedAt,
       JSON.stringify(summary),
       JSON.stringify(fields),
       JSON.stringify(letters),

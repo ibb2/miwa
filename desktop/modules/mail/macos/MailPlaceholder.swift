@@ -1,3 +1,4 @@
+import ExactAppModules
 import SwiftUI
 
 // The sweep from Miwa.icon, sized for the postage stamp.
@@ -129,7 +130,7 @@ private struct EmptyMailbox: View {
                     .lineSpacing(3).frame(maxWidth: 350).padding(.top, 6)
             }
             if let label = props["button"], !label.isEmpty {
-                Button { events.press() } label: {
+                Button { try? events.event("onaction") } label: {
                     Text(label).fontWeight(.semibold).padding(.horizontal, 10)
                 }.controlSize(.large).prominentMailButton()
                     .disabled(props["busy"] == "true").padding(.top, 18)

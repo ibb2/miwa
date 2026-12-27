@@ -12,8 +12,8 @@ if [[ "${1:-}" == "--rn" ]]; then
   APP="macos/build/Build/Products/Release/Miwa.app"
   xcodebuild -workspace macos/Miwa.xcworkspace -scheme Miwa-macOS -configuration Release -derivedDataPath macos/build -allowProvisioningUpdates
 else
-  BUILD=$(cd desktop && bun exact.mjs mac --release --json)
-  APP=$(bun -e 'console.log(JSON.parse(process.argv[1]).path)' "$BUILD")
+  (cd desktop && bun run build)
+  APP="desktop/.exact/build/macos/Miwa.app"
 fi
 codesign --verify --deep --strict "$APP"
 

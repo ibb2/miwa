@@ -1,4 +1,4 @@
-import type { Answer, Database, Result, Sources, Storage } from './app.contract.d.ts';
+import type { Answer, Database, Result, Sources, Storage } from './mail/runtime';
 import {
   accounts,
   accountPictures,
@@ -23,38 +23,9 @@ import { decideSender, senderDecisions, senderKey } from './mail/gatekeeper';
 import { compileSearch, indexThread } from './mail/search';
 import { messageFor } from './mail/async';
 
-export const appId = 'com.ib.miwa';
 const path = 'app:/data/miwa.db';
-export const grants = [
-  'net.fetch https://gmail.googleapis.com',
-  'net.fetch https://people.googleapis.com',
-  'net.fetch https://accounts.google.com',
-  'net.fetch https://oauth2.googleapis.com',
-  'auth.session https://accounts.google.com',
-  'auth.callback com.googleusercontent.apps.611007919856-aj6ui4cnma1qojqi0iggbo1g8emg8p66:/oauthredirect',
-  'secret.keep gmail.session0',
-  'secret.keep gmail.session1',
-  'secret.keep gmail.session2',
-  'secret.keep gmail.session3',
-  'secret.keep gmail.session4',
-  'secret.keep gmail.session5',
-  'secret.keep gmail.session6',
-  'secret.keep gmail.session7',
-  'secret.keep gmail.session8',
-  'secret.keep gmail.session9',
-  'secret.keep gmail.session10',
-  'secret.keep gmail.session11',
-  'secret.keep gmail.session12',
-  'secret.keep gmail.session13',
-  'secret.keep gmail.session14',
-  'secret.keep gmail.session15',
-  'sqlite.open ' + path,
-  'fs.read app:/tmp/mail',
-  'fs.write app:/tmp/mail',
-  'device.notifications noticePurpose',
-].join('\n');
 
-// Exact serializes SQLite statements. Share the handle so reading a cached
+// The mail worker serializes SQLite statements. Share the handle so reading a cached
 // conversation never waits behind a batch of network requests.
 let database: Promise<Database> | undefined;
 async function openDatabase(storage: Storage) {
@@ -238,7 +209,7 @@ const sources: Sources = {
         const batch = (
           await db.query(
             'SELECT summary,pinned,done FROM threads ORDER BY received DESC,id LIMIT 40 OFFSET ?',
-            [BigInt(offset)],
+            [offset],
           )
         ).rows;
         const threads = batch.map(([summary, pinned, done]) => {
@@ -669,5 +640,5 @@ const sources: Sources = {
     }));
   },
 };
-export const answer: Answer = (source, args, store, storage, native) =>
-  sources[source](args, store, storage, native);
+export const answer: Answer = (source, args, store, storage) =>
+  sources[source](args, store, storage);

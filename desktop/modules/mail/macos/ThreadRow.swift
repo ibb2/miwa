@@ -1,3 +1,4 @@
+import ExactAppModules
 import AppKit
 
 public final class NativeThreadRowView: NSView {
@@ -578,7 +579,7 @@ private final class InboxTableView: NSTableView {
   }
 }
 
-private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+@MainActor private final class MailTable: NSObject, NSTableViewDataSource, NSTableViewDelegate {
   private static let cellID = NSUserInterfaceItemIdentifier("mail")
   let table = InboxTableView()
   let tabs: MailTabs

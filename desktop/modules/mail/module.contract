@@ -1,0 +1,169 @@
+type Account = {
+  email: string,
+  slot: number,
+  contactPhotos: bool,
+}
+
+type AccountPictures = {
+  data: string,
+}
+
+type Mailbox = {
+  hasMail: bool,
+  needsDownload: bool,
+  hiddenDone: bool,
+  accounts: Account[],
+  threadRows: string,
+  senderRows: string,
+  total: number,
+  inbox: number,
+  pins: number,
+  pendingCount: number,
+  blockedCount: number,
+}
+
+type FileItem = {
+  id: string,
+  name: string,
+}
+
+type Letter = {
+  id: string,
+  sender: string,
+  name: string,
+  initials: string,
+  address: string,
+  logo: string,
+  contacts: string,
+  account: string,
+  details: string,
+  recipients: string,
+  date: string,
+  body: string,
+  html: string,
+  reply: string[],
+  all: string[],
+  quote: string,
+  files: FileItem[],
+}
+
+type InlineImages = {
+  thread: string,
+  data: string,
+}
+
+type Detail = {
+  thread: string,
+  needsInline: bool,
+  unread: bool,
+  pinned: bool,
+  done: bool,
+  subject: string,
+  messages: Letter[],
+}
+
+type ResultInfo = {
+  syncUpdate: bool,
+  total: number,
+  completed: number,
+  error: string,
+  status: string,
+  more: bool,
+  unread: number,
+  notice: string,
+  path: string,
+}
+
+module:
+  read mailbox(account: string, page: string, query: string, showDone: bool, senderIcons: bool, locale: string, zone: string, now: number) -> Mailbox
+  read accountPictures(slots: number[]) -> AccountPictures
+  read conversation(id: string, messageId: string, locale: string, zone: string) -> Detail
+  read portraits(id: string, senders: string, slots: number[]) -> InlineImages
+  read inlineImages(id: string, messageId: string, slots: number[]) -> InlineImages
+  async update(op: string, id: string, value: string, now: number, muted: string[], slots: number[], autoAttachments: bool) -> ResultInfo
+  async composeEmail(to: string[], subject: string, body: string) -> bool
+  async requestNotificationPermission() -> bool
+  async setAppBadge(contents: number) -> bool
+  async showNotification(title: string, body: string, silent: bool) -> bool
+  view miwa-toolbar:
+    prop gate: bool
+    prop detail: bool
+    prop readingTitle: string
+    prop accountPictures: string
+    prop senderIcons: bool
+    prop photoAccounts: string
+    prop accounts: string
+    prop account: string
+    prop blocked: bool
+    prop query: string
+    prop pending: number
+    prop deniedCount: number
+    prop showDone: bool
+    prop read: bool
+    prop pinned: bool
+    prop done: bool
+    prop busy: bool
+    prop previews: bool
+    prop remoteImages: bool
+    prop autoAttachments: bool
+    prop notify: bool
+    prop badge: bool
+    prop sound: bool
+    prop previewAlerts: bool
+    prop quiet: bool
+    prop startHour: string
+    prop endHour: string
+    prop silenced: string
+    prop syncStatus: string
+    prop downloading: bool
+    prop downloadTotal: number
+    prop downloaded: number
+    prop problem: string
+    prop denied: bool
+  view miwa-empty:
+    event onaction()
+    prop symbol: string = ""
+    prop heading: string
+    prop caption: string = ""
+    prop button: string = ""
+    prop busy: bool = false
+    prop searching: bool = false
+  view miwa-avatar:
+    prop initials: string
+    prop logo: string
+    prop address: string
+    prop portraits: string
+    prop remote: bool
+  view miwa-address:
+    prop contacts: string
+    prop account: string
+    prop expanded: bool
+    prop busy: bool
+  view miwa-message:
+    prop content: string
+    prop remote: bool
+    prop mailId: string
+    prop inlineData: string
+  view miwa-gatekeeper:
+    prop senderRows: string
+    prop accountPictures: string
+    prop remote: bool
+    prop trashingSender: string
+    prop blocked: bool
+    prop manyAccounts: bool
+    prop query: string
+    prop busy: bool
+    prop reviewLoading: bool
+  view miwa-tabs:
+    prop page: string
+    prop inbox: number
+    prop pinned: number
+  view miwa-list:
+    prop page: string
+    prop inbox: number
+    prop pinned: number
+    prop threadRows: string
+    prop senderIcons: bool
+    prop remote: bool
+    prop previews: bool
+    prop listContext: string

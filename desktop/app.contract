@@ -1,74 +1,13 @@
-use composeEmail, ComposeResult from "@exact/compose"
-use showNotification, requestNotificationPermission, NotificationStatus, setAppBadge, clearAppBadge from "@exact/notifications"
+use Account, AccountPictures, Mailbox, FileItem, Letter, InlineImages, Detail, ResultInfo, mailbox, accountPictures, conversation, portraits, inlineImages, update, composeEmail, requestNotificationPermission, setAppBadge, showNotification, miwa-toolbar, miwa-empty, miwa-avatar, miwa-address, miwa-message, miwa-gatekeeper, miwa-tabs, miwa-list from "local/mail"
 
-shape Account
-  email: string
-  slot: number
-  contactPhotos: bool
-shape AccountPictures
-  data: string
-shape Mailbox
-  hasMail: bool
-  needsDownload: bool
-  hiddenDone: bool
-  accounts: Account[]
-  threadRows: string
-  senderRows: string
-  total: number
-  inbox: number
-  pins: number
-  pendingCount: number
-  blockedCount: number
-shape FileItem
-  id: string
-  name: string
-shape Letter
-  id: string
-  sender: string
-  name: string
-  initials: string
-  address: string
-  logo: string
-  contacts: string
-  account: string
-  details: string
-  recipients: string
-  date: string
-  body: string
-  html: string
-  reply: string[]
-  all: string[]
-  quote: string
-  files: FileItem[]
-shape InlineImages
-  thread: string
-  data: string
-shape Detail
-  thread: string
-  needsInline: bool
-  unread: bool
-  pinned: bool
-  done: bool
-  subject: string
-  messages: Letter[]
-shape ResultInfo
-  syncUpdate: bool
-  total: number
-  completed: number
-  error: string
-  status: string
-  more: bool
-  unread: number
-  notice: string
-  path: string
+type Clock = {
+  epochAtZero: number,
+  utcOffset: number,
+  formatLocale: string,
+  timeZone: string,
+}
 
-shape Clock
-  epochAtZero: number
-  utcOffset: number
-  formatLocale: string
-  timeZone: string
-
-component Miwa
+component Miwa:
   resource clock = exactTime() as shape Clock
   state page = "Inbox"
   state account = ""
@@ -78,7 +17,7 @@ component Miwa
   state selected = ""
   state messageId = ""
   state subjectHidden = false
-  state folded: string [] = []
+  state folded: string[] = []
   state addresses = ""
   state closing = false
   state mailQuery = ""
@@ -93,7 +32,7 @@ component Miwa
   state quiet = false persist
   state startHour = "22" persist
   state endHour = "7" persist
-  state muted: string [] = [] persist
+  state muted: string[] = [] persist
   state sound = true persist
   state privateAlerts = false persist
   state confirm = ""
@@ -104,83 +43,82 @@ component Miwa
   state downloadTotal = 0
   state downloaded = 0
   state syncStatus = ""
-  resource boxData = mailbox(account, page, query, showDone, senderIcons, clock.formatLocale, clock.timeZone) with clock.epochAtZero as shape Mailbox else empty()
-  resource pictures = accountPictures(boxData.accounts.map(a => a.slot)) as shape AccountPictures else empty()
-  resource detail = conversation(selected, messageId, clock.formatLocale, clock.timeZone) as shape Detail else empty()
-  resource portraits = portraits((remoteImages and selected == detail.thread ? selected : ""), detail.messages.map(m => m.address).join("\n"), boxData.accounts.filter(a => a.contactPhotos).map(a => a.slot)) as shape InlineImages else empty()
-  resource inlineData = inlineImages((detail.needsInline and detail.thread == selected ? selected : ""), messageId, boxData.accounts.map(a => a.slot)) as shape InlineImages else empty()
+  resource boxData = mailbox(account=account, page=page, query=query, showDone=showDone, senderIcons=senderIcons, locale=clock.formatLocale, zone=clock.timeZone, now=clock.epochAtZero) as shape Mailbox else empty()
+  resource pictures = accountPictures(slots=boxData.accounts.map(a => a.slot)) as shape AccountPictures else empty()
+  resource detail = conversation(id=selected, messageId=messageId, locale=clock.formatLocale, zone=clock.timeZone) as shape Detail else empty()
+  resource portraits = portraits(id=(remoteImages && selected == detail.thread ? selected : ""), senders=detail.messages.map(m => m.address).join("\n"), slots=boxData.accounts.filter(a => a.contactPhotos).map(a => a.slot)) as shape InlineImages else empty()
+  resource inlineData = inlineImages(id=(detail.needsInline && detail.thread == selected ? selected : ""), messageId=messageId, slots=boxData.accounts.map(a => a.slot)) as shape InlineImages else empty()
   mutation changed as shape ResultInfo queue refreshes boxData, detail then finish
-  mutation permission as shape NotificationStatus
-  mutation composed as shape ComposeResult
+  mutation permission as shape bool
+  mutation badgeChange as shape bool
+  mutation alerted as shape bool
+  mutation composed as shape bool
   derive busy = pending(changed)
   derive problem = match changed { case some(r) => r.error, case none => "" }
-  derive reviewing = page == "Gatekeeper" or page == "Blocked"
-  derive readingUnread = markRead and selected != "" and detail.thread == selected and detail.unread and detail.messages.length > 0
-  task readDelay when readingUnread and not readDue
+  derive reviewing = page == "Gatekeeper" || page == "Blocked"
+  derive readingUnread = markRead && selected != "" && detail.thread == selected && detail.unread && detail.messages.length > 0
+  task readDelay when readingUnread && !readDue:
     after(5000, readElapsed)
-  action readElapsed
+  action readElapsed:
     readDue = true
-  task readWhenIdle when readingUnread and readDue and not busy
+  task readWhenIdle when readingUnread && readDue && !busy:
     after(1, markThreadRead)
-  action markThreadRead
-    if readingUnread and readDue and not busy
+  action markThreadRead:
+    if readingUnread && readDue && !busy:
       changeItem("read", selected, "")
-  task first mount
+  task first mount:
     after(800, sync)
-  task periodic mount
+  task periodic mount:
     every(60000, sync)
-  task download when syncing
+  task download when syncing:
     every(350, sync)
-  action sync
-    if not busy and not (readingUnread and readDue) and (syncing or boxData.accounts.length > 0)
-      send changed = update((syncing and downloadTotal > 0 ? "continue" : "sync"), "", "", clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
-  action finish
+  action sync:
+    if !busy && !(readingUnread && readDue) && (syncing || boxData.accounts.length > 0):
+      send changed = update(op=(syncing && downloadTotal > 0 ? "continue" : "sync"), id="", value="", now=clock.epochAtZero + performanceNow(), muted=muted, slots=boxData.accounts.map(a => a.slot), autoAttachments=autoAttachments)
+  action finish:
     trashingSender = ""
-    if closing and problem == ""
+    if closing && problem == "":
       selected = ""
       messageId = ""
     closing = false
-    match changed
-      case some(r)
-        if r.syncUpdate
+    match changed:
+      some(r):
+        if r.syncUpdate:
           syncing = r.more
           downloadTotal = r.total
           downloaded = r.completed
           syncStatus = r.status
-      case none
+      none:
         syncing = false
-    let path = match changed { case some(r) => r.path, case none => "" }
-    if path != ""
-      saveFile("attachment", path, path.slice(14))
     let notice = match changed { case some(r) => r.notice, case none => "" }
     let hour = floor((clock.epochAtZero + performanceNow() + clock.utcOffset * 60000) / 3600000) % 24
     let start = match parseNumber(startHour) { case some(n) => n, case none => 22 }
     let end = match parseNumber(endHour) { case some(n) => n, case none => 7 }
-    let silent = quiet and (start < end ? hour >= start and hour < end : hour >= start or hour < end)
-    if notify and badge
-      setAppBadge(contents=(match changed { case some(r) => r.unread, case none => 0 }))
-    if notify and not silent and notice != ""
-      showNotification(title="Miwa", body=(privateAlerts ? "New mail" : notice), silent=(not sound))
-  action navigateTo(p: string)
+    let silent = quiet && (start < end ? hour >= start && hour < end : hour >= start || hour < end)
+    if notify && badge:
+      send badgeChange = setAppBadge(contents=(match changed { case some(r) => r.unread, case none => 0 }))
+    if notify && !silent && notice != "":
+      send alerted = showNotification(title="Miwa", body=(privateAlerts ? "New mail" : notice), silent=(!sound))
+  action navigateTo(p: string):
     page = p
     selected = ""
     query = ""
     messageId = ""
     confirm = ""
-  action choose(a: string)
+  action choose(a: string):
     account = a
     navigateTo("Inbox")
-  action searchFor(q: string)
-    if q != query
+  action searchFor(q: string):
+    if q != query:
       query = q
-  action changeItem(op: string, id: string, value: string)
-    if not busy
-      if op == "read" or op == "unread"
+  action changeItem(op: string, id: string, value: string):
+    if !busy:
+      if op == "read" || op == "unread":
         markRead = false
-      send changed = update(op, id, value, clock.epochAtZero + performanceNow(), muted, boxData.accounts.map(a => a.slot), autoAttachments)
-  action toggleDone
-    showDone = not showDone
-  action openThread(id: string, unread: bool, mid: string)
+      send changed = update(op=op, id=id, value=value, now=clock.epochAtZero + performanceNow(), muted=muted, slots=boxData.accounts.map(a => a.slot), autoAttachments=autoAttachments)
+  action toggleDone:
+    showDone = !showDone
+  action openThread(id: string, unread: bool, mid: string):
     markRead = unread
     readDue = false
     messageId = mid
@@ -189,133 +127,133 @@ component Miwa
     folded = []
     addresses = ""
     confirm = ""
-  action senderEvent(event: string)
+  action senderEvent(event: string):
     let split = event.indexOf(":")
     let op = event.slice(0, split)
     let value = event.slice(split + 1)
-    if op == "open" or op == "trash"
+    if op == "open" || op == "trash":
       let end = value.indexOf("\n")
       let mid = value.slice(0, end)
       let thread = value.slice(end + 1)
-      if op == "open"
+      if op == "open":
         openThread(thread, false, mid)
-      else
+      else:
         askTrash(thread, mid)
-    else if op == "trashSender" and not busy
+    elif op == "trashSender" && !busy:
       trashingSender = value
       changeItem("Trash sender", value, "")
-    else if op == "approved" or op == "blocked" or op == "blockAll" or op == "unblockAll"
+    elif op == "approved" || op == "blocked" || op == "blockAll" || op == "unblockAll":
       decide(value, op)
-  action decide(sender: string, decision: string)
+  action decide(sender: string, decision: string):
     changeItem("decide", sender, decision)
     selected = ""
-  action ask(op: string, id: string)
+  action ask(op: string, id: string):
     confirm = op
     target = id
-  action askTrash(thread: string, id: string)
+  action askTrash(thread: string, id: string):
     trashThread = thread
     ask("Trash", id)
-  action accept
+  action accept:
     changeItem(confirm, target, (selected == "" ? trashThread : selected))
     closing = selected != ""
     confirm = ""
-  action set_notify(on: bool)
+  action set_notify(on: bool):
     notify = on
-    if on
+    if on:
       send permission = requestNotificationPermission()
-    else
-      clearAppBadge()
-  action mute(email: string)
+    else:
+      send badgeChange = setAppBadge(contents=0)
+  action mute(email: string):
     muted = muted.includes(email) ? muted.filter(a => a != email) : muted.concat([email])
-  action set_badge(on: bool)
+  action set_badge(on: bool):
     badge = on
-    if not on
-      clearAppBadge()
-  action set_quiet(on: bool)
+    if !on:
+      send badgeChange = setAppBadge(contents=0)
+  action set_quiet(on: bool):
     quiet = on
-  action draft(kind: string, m: Letter)
-    if kind == "Forward"
-      send composed = composeEmail(subject=`Fwd: ${detail.subject}`, body=m.quote)
-    else
+  action draft(kind: string, m: Letter):
+    if kind == "Forward":
+      send composed = composeEmail(to=[], subject=`Fwd: ${detail.subject}`, body=m.quote)
+    else:
       send composed = composeEmail(to=(kind == "Reply" ? m.reply : m.all), subject=`Re: ${detail.subject}`, body=m.quote)
-  action selectTab(tab: string)
-    if page != tab
+  action selectTab(tab: string):
+    if page != tab:
       page = tab
-  action rowEvent(event: string)
+  action rowEvent(event: string):
     let split = event.indexOf(":")
     let op = event.slice(0, split)
     let id = event.slice(split + 1)
-    if split < 0
+    if split < 0:
       selectTab(event)
-    else if op == "open" or op == "openUnread"
+    elif op == "open" || op == "openUnread":
       openThread(id, op == "openUnread", "")
-    else
+    else:
       changeItem(op, id, "")
-  action subjectVisibility(id: string, entry: IntersectionObserverEntry)
-    if selected == id
-      subjectHidden = not entry.isIntersecting
-  action collapse(id: string)
+  action subjectVisibility(id: string, entry: IntersectionObserverEntry):
+    if selected == id:
+      subjectHidden = !entry.isIntersecting
+  action collapse(id: string):
     folded = folded.includes(id) ? folded.filter(x => x != id) : folded.concat([id])
-  action showAddresses(id: string)
+  action showAddresses(id: string):
     addresses = addresses == id ? "" : id
-  action contactAction(id: string, recipient: string, op: string)
-    if op == "details"
+  action contactAction(id: string, recipient: string, op: string):
+    if op == "details":
       showAddresses(id)
-    else if op.startsWith("searchFrom:")
+    elif op.startsWith("searchFrom:"):
       account = recipient
       page = "Inbox"
       selected = ""
       messageId = ""
       confirm = ""
       query = "from:" + op.slice(11)
-    else if op.startsWith("composeTo:")
+    elif op.startsWith("composeTo:"):
       send composed = composeEmail(to=[op.slice(10)], subject="", body="")
-    else if op.startsWith("block:") and not busy
+    elif op.startsWith("block:") && !busy:
       decide(op.slice(6), "blocked")
-  action back
-    if selected != ""
+  action back:
+    if selected != "":
       selected = ""
       messageId = ""
       confirm = ""
-    else
+    else:
       page = mailPage
       query = mailQuery
-  action toolbar(op: string)
-    if op == "back"
+  action toolbar(op: string):
+    if op == "back":
       back()
-    else if op == "gate"
+    elif op == "gate":
       mailPage = page
       mailQuery = query
       navigateTo("Gatekeeper")
-    else if op == "blocked" or op == "new"
+    elif op == "blocked" || op == "new":
       page = op == "new" ? "Gatekeeper" : "Blocked"
-    else if op.startsWith("account:")
+    elif op.startsWith("account:"):
       choose(op.slice(8))
-    else if op == "toggle"
+    elif op == "toggle":
       toggleDone()
-    else if op == "compose"
-      send composed = composeEmail(subject="", body="")
-    else if op == "reply" or op == "replyAll" or op == "forward"
-      match detail.messages.at(-1)
-        case some(m)
+    elif op == "compose":
+      send composed = composeEmail(to=[], subject="", body="")
+    elif op == "reply" || op == "replyAll" || op == "forward":
+      match detail.messages.at(-1):
+        some(m):
           draft((op == "reply" ? "Reply" : op == "replyAll" ? "Reply all" : "Forward"), m)
-        case none
+        none:
           refresh detail
-    else if op == "trash"
+    elif op == "trash":
       ask((reviewing ? "Trash" : "Trash thread"), (reviewing ? messageId : selected))
-    else if op == "done" or op == "read" or op == "archive" or op == "pin"
-      changeItem((op == "read" and not detail.unread ? "unread" : op), selected, "")
-      closing = op == "archive" or op == "done"
-    else if op.startsWith("photos:")
+    elif op == "done" || op == "read" || op == "archive" || op == "pin":
+      changeItem((op == "read" && !detail.unread ? "unread" : op), selected, "")
+      closing = op == "archive" || op == "done"
+    elif op.startsWith("photos:"):
       changeItem("photos", op.slice(7), "")
-    else if op == "connect"
+    elif op == "connect":
       changeItem("connect", "", "")
-    else if op.startsWith("download:")
+    elif op.startsWith("download:"):
       changeItem("download", op.slice(9), "")
-    else if op.startsWith("disconnect:")
+    elif op.startsWith("disconnect:"):
       changeItem("Disconnect", op.slice(11), "")
       choose("")
-    else if op == "clear"
+    elif op == "clear":
       changeItem("Clear cache", "", "")
       choose("")
       previews = true
@@ -330,32 +268,32 @@ component Miwa
       quiet = false
       startHour = "22"
       endHour = "7"
-      clearAppBadge()
-    else if op == "autoAttachments"
-      autoAttachments = not autoAttachments
-    else if op == "remoteImages"
-      remoteImages = not remoteImages
-    else if op == "senderIcons"
-      senderIcons = not senderIcons
-    else if op == "previews"
-      previews = not previews
-    else if op == "notify"
-      set_notify(not notify)
-    else if op == "sound"
-      sound = not sound
-    else if op == "badge"
-      set_badge(not badge)
-    else if op == "previewAlerts"
-      privateAlerts = not privateAlerts
-    else if op == "quiet"
-      quiet = not quiet
-    else if op.startsWith("startHour:")
+      send badgeChange = setAppBadge(contents=0)
+    elif op == "autoAttachments":
+      autoAttachments = !autoAttachments
+    elif op == "remoteImages":
+      remoteImages = !remoteImages
+    elif op == "senderIcons":
+      senderIcons = !senderIcons
+    elif op == "previews":
+      previews = !previews
+    elif op == "notify":
+      set_notify(!notify)
+    elif op == "sound":
+      sound = !sound
+    elif op == "badge":
+      set_badge(!badge)
+    elif op == "previewAlerts":
+      privateAlerts = !privateAlerts
+    elif op == "quiet":
+      quiet = !quiet
+    elif op.startsWith("startHour:"):
       startHour = op.slice(10)
-    else if op.startsWith("endHour:")
+    elif op.startsWith("endHour:"):
       endHour = op.slice(8)
-    else if op.startsWith("mute:")
+    elif op.startsWith("mute:"):
       mute(op.slice(5))
-  view
+  view:
     column width="100%"
       height="100%"
       viewport-fit="cover"
@@ -366,7 +304,7 @@ component Miwa
         height=1
         gate=reviewing
         detail=(selected != "")
-        readingTitle=(subjectHidden and selected != "" and detail.thread == selected ? detail.subject : "")
+        readingTitle=(subjectHidden && selected != "" && detail.thread == selected ? detail.subject : "")
         accountPictures=pictures.data
         senderIcons=senderIcons
         photoAccounts=boxData.accounts.filter(a => a.contactPhotos).map(a => a.email).join("\n")
@@ -377,7 +315,7 @@ component Miwa
         pending=boxData.pendingCount
         deniedCount=boxData.blockedCount
         showDone=showDone
-        read=(not detail.unread)
+        read=(!detail.unread)
         pinned=detail.pinned
         done=detail.done
         busy=busy
@@ -387,7 +325,7 @@ component Miwa
         notify=notify
         badge=badge
         sound=sound
-        previewAlerts=(not privateAlerts)
+        previewAlerts=(!privateAlerts)
         quiet=quiet
         startHour=startHour
         endHour=endHour
@@ -397,50 +335,50 @@ component Miwa
         downloadTotal=downloadTotal
         downloaded=downloaded
         problem=problem
-        denied=(match permission { case some(p) => p.state == "denied", case none => false })
+        denied=(match permission { case some(p) => !p, case none => false })
         message=toolbar
         change=searchFor
-      if confirm != ""
-        row gap=10 align-items="center" padding=10
+      if confirm != "":
+        row gap=10 align-items="center" padding=10:
           text (confirm == "Trash" ? "Move this message to Gmail Trash?" : "Move this conversation to Gmail Trash?") flex=1
-          button press=ask("", "")
+          button press=ask("", ""):
             text "Cancel"
-          button press=accept disabled=busy
+          button press=accept disabled=busy:
             text "Move to Trash" color="-exact-system-red"
-      if problem != ""
+      if problem != "":
         text problem color="-exact-system-red" padding=8
-      if failed(boxData) or failed(detail) or failed(changed)
-        column flex=1 align-items="center" justify-content="center"
+      if failed(boxData) || failed(detail) || failed(changed):
+        column flex=1 align-items="center" justify-content="center":
           miwa-empty width=460
             height=330
             symbol="exclamationmark.triangle"
             heading="Couldn’t load your mail"
             caption="Try again to refresh your inbox."
             button="Try Again"
-            press=sync
-      else if selected != ""
-        scroll flex=1 min-height=0 testId="conversation"
-          column width="100%" align-items="center"
+            onaction=sync
+      elif selected != "":
+        scroll flex=1 min-height=0 testId="conversation":
+          column width="100%" align-items="center":
             column max-width=1080
               width="100%"
               align-self="center"
               box-sizing="border-box"
               padding="20px 24px 32px"
               gap=16
-              if detail.thread != selected and pending(detail)
+              if detail.thread != selected && pending(detail):
                 text "Opening conversation…"
-              else
+              else:
                 text detail.subject font-size=17
                   font-weight=600
                   intersect=subjectVisibility(selected)
-                for m in detail.messages key=m.id
+                for m in detail.messages key=m.id:
                   column border-radius=14
                     overflow="hidden"
                     border-width=0.5
                     border-style="solid"
                     border-color="-exact-separator"
                     background-color="Canvas"
-                    row padding=18 gap=12 align-items="flex-start"
+                    row padding=18 gap=12 align-items="flex-start":
                       miwa-avatar width=38
                         height=38
                         initials=m.initials
@@ -448,7 +386,7 @@ component Miwa
                         address=m.address
                         portraits=(portraits.thread == selected ? portraits.data : "")
                         remote=remoteImages
-                      column flex=1 gap=10 min-width=0
+                      column flex=1 gap=10 min-width=0:
                         miwa-address height=22
                           width="100%"
                           contacts=m.contacts
@@ -456,35 +394,35 @@ component Miwa
                           expanded=(addresses == m.id)
                           busy=busy
                           message=contactAction(m.id, m.account)
-                        if addresses == m.id
+                        if addresses == m.id:
                           text `from    ${m.sender}\nto        ${m.recipients}\n${m.details}` font-size=11
                       text m.date font-size=11 opacity=0.65
-                      if folded.includes(m.id)
-                        button press=collapse(m.id) buttonStyle="plain" aria-label="Expand message"
+                      if folded.includes(m.id):
+                        button press=collapse(m.id) buttonStyle="plain" aria-label="Expand message":
                           text "⌄"
-                      else
+                      else:
                         button press=collapse(m.id)
                           buttonStyle="plain"
                           aria-label="Collapse message"
                           text "⌃"
-                    if not folded.includes(m.id)
-                      for f in m.files key=f.id
-                        button press=changeItem("file", selected, f.id) disabled=busy
+                    if !folded.includes(m.id):
+                      for f in m.files key=f.id:
+                        button press=changeItem("file", selected, f.id) disabled=busy:
                           image "symbol:download"
                           text f.name
-                      column padding=14 background-color="#ffffff"
-                        if m.html != ""
+                      column padding=14 background-color="#ffffff":
+                        if m.html != "":
                           miwa-message content=m.html
                             remote=remoteImages
                             mailId=m.id
                             inlineData=(inlineData.thread == selected ? inlineData.data : "")
                             width="100%"
                             min-height=30
-                        else
+                        else:
                           text (m.body == "" ? "This message has no readable body." : m.body) color="#202124"
                             font-size=14
                             line-height=1.5
-      else if reviewing
+      elif reviewing:
         miwa-gatekeeper flex=1
           min-height=0
           senderRows=boxData.senderRows
@@ -497,20 +435,20 @@ component Miwa
           busy=busy
           reviewLoading=pending(boxData)
           message=senderEvent
-      else if boxData.accounts.length == 0
-        column flex=1 align-items="center" justify-content="center"
+      elif boxData.accounts.length == 0:
+        column flex=1 align-items="center" justify-content="center":
           miwa-empty width=460
             height=330
             heading="Welcome to Miwa"
             caption="Connect Gmail to bring your inboxes together and read your mail offline."
             button="Connect Gmail"
-            press=changeItem("connect", "", "")
+            onaction=changeItem("connect", "", "")
             busy=busy
             testId="connect"
-      else if boxData.total == 0
-        column flex=1 padding="0 18px 20px"
-          if boxData.hasMail
-            column align-items="center"
+      elif boxData.total == 0:
+        column flex=1 padding="0 18px 20px":
+          if boxData.hasMail:
+            column align-items="center":
               miwa-tabs width="100%"
                 max-width=1320
                 height=42
@@ -518,36 +456,36 @@ component Miwa
                 inbox=boxData.inbox
                 pinned=boxData.pins
                 message=selectTab
-          column flex=1 align-items="center" justify-content="center"
-            if query != "" and pending(boxData)
+          column flex=1 align-items="center" justify-content="center":
+            if query != "" && pending(boxData):
               miwa-empty width=460
                 height=330
                 symbol="magnifyingglass"
                 heading="Searching downloaded mail…"
                 searching=true
-            else if query != ""
+            elif query != "":
               miwa-empty width=460
                 height=330
                 symbol="magnifyingglass"
                 heading="No matches in downloaded mail"
                 caption="Try a sender, a quoted phrase, or a filter like has:attachment."
                 button="Clear search"
-                press=searchFor("")
-            else if page == "Pinned"
+                onaction=searchFor("")
+            elif page == "Pinned":
               miwa-empty width=460
                 height=330
                 symbol="pin.fill"
                 heading="No pinned mail"
                 caption="Pin a conversation in your inbox to keep it here for later."
                 button="Back to inbox"
-                press=selectTab("Inbox")
-            else if syncing
+                onaction=selectTab("Inbox")
+            elif syncing:
               miwa-empty width=460
                 height=330
                 symbol="arrow.down"
                 heading="Downloading mail"
                 caption="Your conversations will appear here as they arrive."
-            else if boxData.needsDownload
+            elif boxData.needsDownload:
               miwa-empty width=460
                 height=330
                 symbol="arrow.down"
@@ -555,8 +493,8 @@ component Miwa
                 caption="Download your recent mail to read it on this Mac, even when you’re offline."
                 button="Download mail"
                 busy=busy
-                press=changeItem("download", account, "")
-            else if problem != ""
+                onaction=changeItem("download", account, "")
+            elif problem != "":
               miwa-empty width=460
                 height=330
                 symbol="exclamationmark.triangle"
@@ -564,23 +502,23 @@ component Miwa
                 caption="Check your connection and try again."
                 button="Try again"
                 busy=busy
-                press=sync
-            else if boxData.hiddenDone
+                onaction=sync
+            elif boxData.hiddenDone:
               miwa-empty width=460
                 height=330
                 symbol="checkmark"
                 heading="You’re all caught up"
                 caption="You’ve marked everything in this inbox as done."
                 button="Show done"
-                press=toggleDone
-            else
+                onaction=toggleDone
+            else:
               miwa-empty width=460
                 height=330
                 symbol="checkmark"
                 heading="You’re all caught up"
                 caption="New mail will appear here."
-      else
-        column flex=1 min-height=0 align-items="center" padding="0 18px"
+      else:
+        column flex=1 min-height=0 align-items="center" padding="0 18px":
           miwa-list flex=1
             width="100%"
             max-width=1320

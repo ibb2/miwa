@@ -1,3 +1,4 @@
+import ExactAppModules
 import AppKit
 import SwiftUI
 
@@ -159,7 +160,7 @@ final class MailToolbar: ExactNativeInstance {
     override func destroy() { controller.close() }
 }
 
-final class ToolbarController: NSObject, NSToolbarDelegate {
+@MainActor final class ToolbarController: NSObject, NSToolbarDelegate {
     private let events: ExactNativeEvents
     private weak var window: NSWindow?
     private var settings: NSWindow?

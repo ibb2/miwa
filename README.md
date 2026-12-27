@@ -1,20 +1,26 @@
 # Miwa
 
-Miwa is a macOS Gmail reader built with [Expo Exact](https://github.com/expo/exact). It combines inboxes from multiple accounts and keeps downloaded conversations in SQLite for offline reading.
+Miwa is a macOS Gmail reader built with [Expo Exact 3](https://github.com/expo/exact). It combines inboxes from multiple accounts and keeps downloaded conversations in SQLite for offline reading.
 
 ## Run on macOS
 
-Install Xcode 27.1 or newer, Rust through rustup and Bun. The app expects an Exact checkout beside the Miwa repository. From the repository root, run the following on a fresh machine.
+Install Xcode 27.1 or newer, Rust through rustup and Bun. From the repository root, set up the pinned Exact 3 checkout alongside Miwa. If you already have Exact 2 in `../exact`, keep that checkout separate.
 
 ```sh
-git clone https://github.com/expo/exact.git ../exact
-git -C ../exact checkout a68d4e9ecdcb4d1135ed427208e23977ed8b669d
-(cd ../exact && bun scripts/exact.mjs setup)
+git clone https://github.com/expo/exact.git ../exact3
+git -C ../exact3 checkout 9f6263b95b0eb3d73650ed45d9113dd5aac12b98
+(cd ../exact3 && bun install --frozen-lockfile && cargo build --locked -p exact-cli --bin exact)
 (cd desktop && bun install --frozen-lockfile)
 bun run macos
 ```
 
-If the sibling checkout is already set up, install the desktop dependencies and run `bun run macos`. To build without launching, run `cd desktop && bun run build`. Run `bun run typecheck` to regenerate Contract types and check the TypeScript data module. Run `bun run package:macos` to build a release DMG.
+Set `EXACT3` to an absolute checkout path if you keep the SDK elsewhere. Run `bun run typecheck` to check TypeScript and Contract, `cd desktop && bun run build` to build a local release, or `bun run package:macos` from the root for a DMG. The first native build takes several minutes.
+
+### Upgrading an existing Mac
+
+Quit the older app first. The native mail module uses the existing Exact 2 SQLite layout under `~/Library/Application Support/exact/com.ib.miwa/data` and the same Keychain service. Back up your local mail before switching versions. A change in code signing may prompt macOS to request Keychain access or require Google sign-in again. Check preferences after upgrading, especially notifications and remote images. Exact 3 manages persisted UI preferences separately.
+
+See the [macOS benchmark report](benchmarks/README.md) for measurements and reproduction steps.
 
 ## Connect Gmail
 
@@ -35,9 +41,10 @@ Combine words or quoted phrases with `from:` (or `sender:`), `subject:`, `body:`
 ## Source
 
 - [desktop/app.contract](desktop/app.contract) defines the screens, controls and saved settings.
-- [desktop/app.ts](desktop/app.ts) handles mailbox queries, SQLite storage and actions.
+- [desktop/mailbox.ts](desktop/mailbox.ts) handles mailbox queries, SQLite storage and actions.
+- [desktop/modules/mail](desktop/modules/mail) defines the Exact 3 native operations and AppKit views. [worker.ts](desktop/worker.ts) runs the bundled TypeScript in JavaScriptCore on a serial queue. Only the bundled code can call the storage and Google APIs.
 - [desktop/gmail.ts](desktop/gmail.ts) manages Google sessions, downloads and history sync.
 - [desktop/mail](desktop/mail) contains the search, MIME and history helpers shared with React Native.
-- [MailViewer.swift](desktop/modules/apple/MailViewer.swift) renders formatted messages in WebKit with email scripts disabled.
+- [MailViewer.swift](desktop/modules/mail/macos/MailViewer.swift) renders formatted messages in WebKit with email scripts disabled.
 
 The [React Native setup](README.react-native.md) covers the original implementation, available through `bun run macos:rn`.

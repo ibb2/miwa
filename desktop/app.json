@@ -1,32 +1,12 @@
 {
-  "$schema": "../../exact/scripts/app.schema.json",
   "name": "Miwa",
-  "short_name": "Miwa",
-  "id": "com.ib.miwa",
-  "start_url": "/",
-  "display": "standalone",
-  "app": {
-    "id": "com.ib.miwa",
-    "name": "Miwa"
-  },
-  "modules": ["miwa-message", "miwa-avatar", "miwa-toolbar", "miwa-list", "miwa-empty", "miwa-tabs", "miwa-gatekeeper", "miwa-address"],
+  "app": { "id": "com.ib.miwa", "name": "Miwa" },
+  "packages": ["local/mail"],
+  "icons": [{ "src": "assets/miwa.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" }],
   "host": {
-    "web": {},
     "macos": {
-      "minimumOS": "14.0",
-      "icon": "Miwa.icon",
-      "window": {
-        "width": 1280,
-        "height": 668,
-        "minWidth": 820,
-        "minHeight": 500
-      }
-    }
-  },
-  "deploy": {
-    "store": {
-      "web": "0",
-      "macos": "0"
+      "window": { "width": 1280, "height": 668, "minWidth": 820, "minHeight": 500 },
+      "resources": [{ "from": "dist/mail.js", "to": "Resources/mail.js" }]
     }
   }
 }

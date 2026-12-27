@@ -1,3 +1,4 @@
+import ExactAppModules
 import SwiftUI
 
 private struct ReviewMessage: Decodable, Identifiable {

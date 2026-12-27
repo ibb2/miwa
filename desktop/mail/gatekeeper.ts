@@ -1,4 +1,4 @@
-import type { Database } from '../app.contract.d.ts';
+import type { Database } from './runtime';
 
 // A card and all of its actions refer to one mailbox and one sender.
 export function senderKey(account: string, email: string) {

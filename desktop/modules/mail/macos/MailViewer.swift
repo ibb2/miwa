@@ -1,22 +1,23 @@
+import ExactAppModules
 import AppKit
 import WebKit
 
 final class MailModule: ExactModule {
+    let worker = MailWorker()
     override class var views: [String: ExactNativeFactory] {
-        ["miwa-toolbar": ExactNativeFactory { MailToolbar($0, $1) },
-         "miwa-avatar": ExactNativeFactory { SenderAvatar($0, $1) },
-         "miwa-gatekeeper": ExactNativeFactory { try GatekeeperView($0, $1) },
-         "miwa-list": ExactNativeFactory { try MailList($0, $1) },
-         "miwa-empty": ExactNativeFactory { MailPlaceholder($0, $1) },
-         "miwa-address": ExactNativeFactory { MailAddressView($0, $1) },
-         "miwa-tabs": ExactNativeFactory { MailTabs($0, $1) },
-         "miwa-message": ExactNativeFactory { props, events in
+        ["miwa-toolbar": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in MailToolbar(props, events) },
+         "miwa-avatar": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in SenderAvatar(props, events) },
+         "miwa-gatekeeper": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in try GatekeeperView(props, events) },
+         "miwa-list": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in try MailList(props, events) },
+         "miwa-empty": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in MailPlaceholder(props, events) },
+         "miwa-address": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in MailAddressView(props, events) },
+         "miwa-tabs": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in MailTabs(props, events) },
+         "miwa-message": ExactNativeFactory(for: MailModule.self, firstFrame: true) { _, props, events in
             MailView(props: props, events: events)
         }]
     }
 }
 
-let exactModule: ExactModule.Type = MailModule.self
 
 func imageMap(_ json: String?) -> [String:String] {
     guard let json, !json.isEmpty else { return [:] }
@@ -83,7 +84,7 @@ final class SenderIconView: NSView {
         }
     }
 
-    static func load(_ src: String, completion: @escaping (NSImage) -> Void) -> URLSessionDataTask? {
+    static func load(_ src: String, completion: @escaping @MainActor (NSImage) -> Void) -> URLSessionDataTask? {
         guard !src.isEmpty else { return nil }
         if let cached = cache.object(forKey: src as NSString) {
             completion(cached)
@@ -118,7 +119,7 @@ private final class MailNavigation: NSObject, WKNavigationDelegate {
     }
 }
 
-private final class HeightObserver: NSObject, WKScriptMessageHandler {
+@MainActor private final class HeightObserver: NSObject, WKScriptMessageHandler {
     private var previous: CGFloat = 0
     let events: ExactNativeEvents
     init(_ events: ExactNativeEvents) { self.events = events }
