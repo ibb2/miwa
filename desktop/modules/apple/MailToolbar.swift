@@ -102,6 +102,49 @@ private final class DownloadRing: NSProgressIndicator {
     }
 }
 
+private struct GatekeeperButton: View {
+    let count: Int
+    let action: () -> Void
+
+    private var button: some View {
+        Button(action: action) {
+            Image(systemName: "checkmark.shield")
+                .font(.system(size: 16))
+                .frame(width: 24, height: 24)
+        }
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+    }
+
+    var body: some View {
+        Group {
+            if #available(macOS 26, *) {
+                button.buttonStyle(.glass)
+            } else {
+                button.buttonStyle(.bordered)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .padding(.vertical, 2)
+        .overlay(alignment: .topTrailing) {
+            if count > 0 {
+                Text(String(count))
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16, minHeight: 16)
+                    .background(.black, in: Capsule())
+                    .fixedSize()
+                    .offset(x: 2)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Gatekeeper")
+        .accessibilityValue(String(count))
+    }
+}
+
 final class MailToolbar: ExactNativeInstance {
     private let anchor = ToolbarAnchor()
     private let controller: ToolbarController
@@ -244,7 +287,7 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             case "showDone" where previous["showDone"] != props["showDone"]:
                 (item.view as? NSSwitch)?.state = props["showDone"] == "true" ? .on : .off
             case "gate" where previous["pending"] != props["pending"]:
-                if let button = item.view as? NSButton { updateGateButton(button) }
+                updateGateButton(item)
             default: break
             }
         }
@@ -269,11 +312,15 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
                     total: Int(props["downloadTotal"] ?? "") ?? 0)
     }
 
-    private func updateGateButton(_ button: NSButton) {
-        let count = props["pending"] ?? "0"
-        button.title = count == "0" ? "" : count
-        button.imagePosition = count == "0" ? .imageOnly : .imageLeading
-        button.contentTintColor = count == "0" ? .controlTextColor : .controlAccentColor
+    private func updateGateButton(_ item: NSToolbarItem) {
+        let count = Int(props["pending"] ?? "") ?? 0
+        item.toolTip = count > 0 ? "Gatekeeper (\(count))" : "Gatekeeper"
+        let button = GatekeeperButton(count: count) { [events] in events.message("gate") }
+        if let host = item.view as? NSHostingView<GatekeeperButton> {
+            host.rootView = button
+        } else {
+            item.view = NSHostingView(rootView: button)
+        }
     }
 
     @objc private func openSettings() {
@@ -303,9 +350,10 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
             keys.append("trash")
         }
         if !detail {
-            keys += ["compose", "space"]
-            if !gate { keys += ["gate", "space", "showDone", "space"] }
-            keys.append("search")
+            if !gate { keys += ["showDone", "space"] }
+            keys += ["search", "space"]
+            if !gate { keys += ["gate", "space"] }
+            keys.append("compose")
         }
         return keys.map { $0 == "flex" ? .flexibleSpace : $0 == "space" ? .space : .init($0) }
     }
@@ -315,8 +363,8 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         let focused = search?.currentEditor()
         let selection = focused?.selectedRange
         search = nil
-        let name = gate ? (detail ? "MiwaGatekeeperMessageToolbar" : "MiwaGatekeeperToolbarV2")
-                        : (detail ? "MiwaMessageToolbarV3" : "MiwaSearchInboxToolbarV3")
+        let name = gate ? (detail ? "MiwaGatekeeperMessageToolbar" : "MiwaGatekeeperToolbarV3")
+                        : (detail ? "MiwaMessageToolbarV3" : "MiwaSearchInboxToolbarV5")
         let bar = NSToolbar(identifier: name)
         bar.delegate = self
         bar.displayMode = .iconOnly
@@ -424,17 +472,14 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         item.toolTip = label
         item.isNavigational = key == "back"
         item.image = NSImage(systemSymbolName: icon, accessibilityDescription: label)
-        if #available(macOS 26, *), key == "compose" || key == "gate" { item.isBordered = true }
+        if #available(macOS 26, *), key == "compose" { item.isBordered = true }
         item.target = self
         item.action = #selector(press)
         item.autovalidates = false
         item.isEnabled = !detail || key == "back" || !busy
         if key == "gate" {
-            let button = NSButton(title: "", image: item.image!, target: self, action: #selector(showGate))
-            button.bezelStyle = .texturedRounded
-            updateGateButton(button)
-            button.setAccessibilityLabel(label)
-            item.view = button
+            item.isBordered = false
+            updateGateButton(item)
         }
         return item
     }
@@ -443,7 +488,6 @@ final class ToolbarController: NSObject, NSToolbarDelegate {
         events.change(field.stringValue)
     }
     @objc private func toggleDone() { events.message("toggle") }
-    @objc private func showGate() { events.message("gate") }
     @objc private func press(_ item: NSToolbarItem) { events.message(item.itemIdentifier.rawValue) }
     @objc private func segment(_ group: NSToolbarItemGroup) {
         let index = group.selectedIndex
