@@ -10,7 +10,7 @@ final class MailWorker: @unchecked Sendable {
   private let store = MailStore()
   private var sequence = 0
   private var pending: [Int: CheckedContinuation<Data, Error>] = [:]
-  private let transport = URLSession(
+  private static let transport = URLSession(
     configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
   private final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(
@@ -19,6 +19,16 @@ final class MailWorker: @unchecked Sendable {
       newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
     ) {
       completionHandler(nil)
+    }
+  }
+
+  // Once the runtime is active, it owns all mailbox reads, including refreshes
+  // after connect and disconnect. Serialize this first check with those writes.
+  func needsSignIn() async throws -> Bool {
+    try await withCheckedThrowingContinuation { continuation in
+      queue.async { [self] in
+        continuation.resume(with: Result { try context == nil && !store.hasAccounts() })
+      }
     }
   }
 
@@ -113,7 +123,7 @@ final class MailWorker: @unchecked Sendable {
     request.httpMethod = input["method"] as? String
     request.allHTTPHeaderFields = input["headers"] as? [String: String]
     request.httpBody = (input["body"] as? String).map { Data($0.utf8) }
-    let (data, response) = try await transport.data(for: request)
+    let (data, response) = try await Self.transport.data(for: request)
     guard let http = response as? HTTPURLResponse else {
       throw MailError("Missing Google response")
     }

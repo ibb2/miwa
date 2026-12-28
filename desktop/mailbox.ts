@@ -197,19 +197,24 @@ const sources: Sources = {
         hour: 'numeric',
         minute: '2-digit',
       });
-      const today = day.format(new Date(now));
-      const stamp = (ms: number) =>
-        day.format(new Date(ms)) === today
-          ? time.format(new Date(ms))
-          : new Date(ms).getUTCFullYear() === new Date(now).getUTCFullYear()
-            ? short.format(new Date(ms))
-            : day.format(new Date(ms));
+      const current = new Date(now);
+      const today = day.format(current);
+      const year = current.getUTCFullYear();
+      const stamp = (ms: number) => {
+        const received = new Date(ms);
+        const date = day.format(received);
+        if (date === today) return time.format(received);
+        return received.getUTCFullYear() === year ? short.format(received) : date;
+      };
+      // Amortize Swift/JS transfers for summaries. Keep the smaller batch for
+      // searches that also read the full body index.
+      const batchSize = search.needsText ? 40 : 200;
       let offset = 0;
       for (;;) {
         const batch = (
           await db.query(
-            'SELECT summary,pinned,done FROM threads ORDER BY received DESC,id LIMIT 40 OFFSET ?',
-            [offset],
+            'SELECT summary,pinned,done FROM threads ORDER BY received DESC,id LIMIT ? OFFSET ?',
+            [batchSize, offset],
           )
         ).rows;
         const threads = batch.map(([summary, pinned, done]) => {
@@ -269,7 +274,7 @@ const sources: Sources = {
             if (query) scores.set(t.id, match.score);
           }
         }
-        if (batch.length < 40) break;
+        if (batch.length < batchSize) break;
         offset += batch.length;
       }
       const senders = [...people.values()];

@@ -142,13 +142,13 @@ private struct EmptyMailbox: View {
 }
 
 final class MailPlaceholder: ExactNativeInstance {
-    let host = NSHostingView(rootView: AnyView(EmptyView()))
+    private let host: NSHostingView<EmptyMailbox>
     override var view: NSView { host }
     init(_ props: [String:String], _ events: ExactNativeEvents) {
+        host = NSHostingView(rootView: EmptyMailbox(props: props, events: events))
         super.init(events: events)
-        setProps(props)
     }
     override func setProps(_ props: [String:String]) {
-        host.rootView = AnyView(EmptyMailbox(props: props, events: events))
+        host.rootView = EmptyMailbox(props: props, events: events)
     }
 }

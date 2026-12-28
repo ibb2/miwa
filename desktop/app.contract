@@ -44,10 +44,10 @@ component Miwa:
   state downloaded = 0
   state syncStatus = ""
   resource boxData = mailbox(account=account, page=page, query=query, showDone=showDone, senderIcons=senderIcons, locale=clock.formatLocale, zone=clock.timeZone, now=clock.epochAtZero) as shape Mailbox else empty()
-  resource pictures = accountPictures(slots=boxData.accounts.map(a => a.slot)) as shape AccountPictures else empty()
-  resource detail = conversation(id=selected, messageId=messageId, locale=clock.formatLocale, zone=clock.timeZone) as shape Detail else empty()
-  resource portraits = portraits(id=(remoteImages && selected == detail.thread ? selected : ""), senders=detail.messages.map(m => m.address).join("\n"), slots=boxData.accounts.filter(a => a.contactPhotos).map(a => a.slot)) as shape InlineImages else empty()
-  resource inlineData = inlineImages(id=(detail.needsInline && detail.thread == selected ? selected : ""), messageId=messageId, slots=boxData.accounts.map(a => a.slot)) as shape InlineImages else empty()
+  resource pictures = accountPictures(slots=boxData.accounts.map(a => a.slot)) when boxData.accounts.length > 0 as shape AccountPictures else empty()
+  resource detail = conversation(id=selected, messageId=messageId, locale=clock.formatLocale, zone=clock.timeZone) when selected != "" as shape Detail else empty()
+  resource portraits = portraits(id=selected, senders=detail.messages.map(m => m.address).join("\n"), slots=boxData.accounts.filter(a => a.contactPhotos).map(a => a.slot)) when remoteImages && selected != "" && selected == detail.thread as shape InlineImages else empty()
+  resource inlineData = inlineImages(id=selected, messageId=messageId, slots=boxData.accounts.map(a => a.slot)) when selected != "" && detail.needsInline && detail.thread == selected as shape InlineImages else empty()
   mutation changed as shape ResultInfo queue refreshes boxData, detail then finish
   mutation permission as shape bool
   mutation badgeChange as shape bool

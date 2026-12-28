@@ -46,12 +46,15 @@ const googleProvider = (key: string, contacts = false) =>
     authorizationParams: { access_type: 'offline', prompt: 'select_account consent' },
     apis: [api, people],
   });
-const providers = keys.map((key) => googleProvider(key));
+const providers: ReturnType<typeof googleProvider>[] = [];
+function providerFor(slot: number) {
+  return (providers[slot] ??= googleProvider(keys[slot]));
+}
 
 export function accountPictures(store: OAuthStore, slots: number[]) {
   const pictures: Record<string, string> = {};
   for (const slot of slots) {
-    const claims = providers[slot].claims(store);
+    const claims = providerFor(slot).claims(store);
     if (
       typeof claims?.email === 'string' &&
       typeof claims.picture === 'string' &&
@@ -97,7 +100,7 @@ export async function connect(
 ) {
   const slot = keys.findIndex((_, i) => !list.some((a) => a.slot === i));
   if (slot < 0) throw Error('All 16 account slots are in use.');
-  const provider = photoAccount ? googleProvider(keys[slot], true) : providers[slot];
+  const provider = photoAccount ? googleProvider(keys[slot], true) : providerFor(slot);
   await provider.session(store);
   const result = await provider.signIn(store);
   if (!result.ok) throw Error(result.error);
@@ -129,7 +132,7 @@ type Contact = {
   photos?: { url?: string; default?: boolean; metadata?: { primary?: boolean } }[];
 };
 async function searchPeople(slot: number, store: OAuthStore, address: string) {
-  const response = await providers[slot].fetch(
+  const response = await providerFor(slot).fetch(
     store,
     people +
       '/v1/people:searchContacts?readMask=emailAddresses,photos&query=' +
@@ -157,7 +160,7 @@ export async function contactPortraits(slot: number, store: OAuthStore, addresse
 }
 
 export async function disconnect(db: Database, store: Store, a: Account) {
-  await providers[a.slot].signOut(store);
+  await providerFor(a.slot).signOut(store);
   searchIndex.clear();
   await db.transaction([
     {
@@ -224,7 +227,7 @@ export function batchSessions(store: OAuthStore, slots: number[]): OAuthStore {
 }
 export function client(a: Account, store: OAuthStore) {
   return async function request<T>(path: string, body?: object): Promise<T> {
-    const response = await providers[a.slot].fetch(
+    const response = await providerFor(a.slot).fetch(
       store,
       api + '/gmail/v1/users/me' + path,
       body

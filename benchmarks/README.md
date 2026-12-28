@@ -1,5 +1,7 @@
 # Miwa on macOS · Exact 3 performance report
 
+See the [follow-up benchmarks](optimization.md) for the optimized build and a comparison with 1,000 local conversations. The original memory gap did not reproduce in that session.
+
 **Exact 3 used the least CPU at startup. Expo Desktop showed a window first. Exact 2 had the smallest memory footprint.** The Exact 3 release used about 6 MiB on disk, down from 27 MiB for Exact 2 and 60 MiB for Expo Desktop.
 
 ## Launch results

@@ -327,6 +327,14 @@ final class MailToolbar: ExactNativeInstance {
     private func updateGateButton(_ item: NSToolbarItem) {
         let count = Int(props["pending"] ?? "") ?? 0
         item.toolTip = count > 0 ? "Gatekeeper (\(count))" : "Gatekeeper"
+        // A standard toolbar item needs no hosting view until it has a badge.
+        if count == 0 {
+            item.view = nil
+            item.image = NSImage(systemSymbolName: "checkmark.shield", accessibilityDescription: "Gatekeeper")
+            item.isBordered = true
+            return
+        }
+        item.isBordered = false
         let button = GatekeeperButton(count: count) { [events] in events.message("gate") }
         if let host = item.view as? NSHostingView<GatekeeperButton> {
             host.rootView = button
@@ -480,7 +488,6 @@ final class MailToolbar: ExactNativeInstance {
             item.action = #selector(toggleDone)
             updateShowDone(item)
         } else if key == "gate" {
-            item.isBordered = false
             updateGateButton(item)
         }
         return item

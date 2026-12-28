@@ -21,6 +21,13 @@ final class MailStore {
 
   deinit { sqlite3_close_v2(db) }
 
+  func hasAccounts() throws -> Bool {
+    try open()
+    guard try !run(["sql": "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='accounts'"]).isEmpty
+    else { return false }
+    return try !run(["sql": "SELECT 1 FROM accounts LIMIT 1"]).isEmpty
+  }
+
   private func open() throws {
     guard db == nil else { return }
     let root = try FileManager.default.url(

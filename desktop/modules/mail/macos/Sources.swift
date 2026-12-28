@@ -7,7 +7,12 @@ import struct ExactModules.CallContext
 
 extension MailModule {
   func mailbox(context: CallContext, args: LocalMail_MailboxArgs) async throws -> Mailbox {
-    try await worker.call(
+    if try await worker.needsSignIn() {
+      return Mailbox(
+        hasMail: false, needsDownload: false, hiddenDone: false, accounts: [],
+        threadRows: "[]", senderRows: "[]", total: 0, inbox: 0, pins: 0, pendingCount: 0, blockedCount: 0)
+    }
+    return try await worker.call(
       "mailbox",
       [
         args.account, args.page, args.query, args.showDone, args.senderIcons, args.locale,
